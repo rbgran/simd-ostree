@@ -1,0 +1,44 @@
+# Side-by-side A/B: vanilla Redis 8 (no module) on host port 6379,
+# Redis 8 + simd_zset.so on host port 6380.
+#
+#   docker compose -f examples/redis-docker/docker-compose.yml up --build -d
+#   python3 -m pip install -r examples/redis-docker/requirements.txt
+#   python3 examples/redis-docker/stress_test.py --native-port 6379 --simd-port 6380
+#   python3 examples/redis-docker/render_race_video.py
+#
+# or run the Python client in a container too:
+#   docker compose -f examples/redis-docker/docker-compose.yml --profile stress up --build
+#
+# The simd image needs a CPU with AVX-512.
+services:
+  redis-native:
+    image: redis:8
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+
+  redis-simd:
+    build:
+      context: ../..
+      dockerfile: examples/redis-docker/Dockerfile
+    image: redis-simd:8
+    ports:
+      - "6380:6379"
+
+  stress-test:
+    profiles: ["stress"]
+    image: python:3.12-slim
+    depends_on:
+      - redis-native
+      - redis-simd
+    working_dir: /work
+    volumes:
+      - ../..:/work
+    command:
+      - sh
+      - -c
+      - >-
+        pip install -q -r examples/redis-docker/requirements.txt &&
+        python -u examples/redis-docker/stress_test.py
+        --native-host redis-native --native-port 6379
+        --simd-host redis-simd --simd-port 6379

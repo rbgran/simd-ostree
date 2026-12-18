@@ -81,12 +81,17 @@ static int (*RedisModule_ReplyWithStringBuffer)(RedisModuleCtx *ctx, const char 
 static void (*RedisModule_WrongArity)(RedisModuleCtx *ctx);
 
 extern int (*RedisModule_GetApi)(const char *funcname, void **targetPtrPtr);
+static void (*RedisModule_SetModuleAttribs)(RedisModuleCtx *ctx, const char *name, int ver, int apiver);
+static int (*RedisModule_IsModuleNameBusy)(const char *name);
 
 #define RM_GETAPI(name) RedisModule_GetApi("RedisModule_" #name, ((void **)&RedisModule_##name))
 
 static inline int RedisModule_Init(RedisModuleCtx *ctx, const char *name, int ver, int apiver) {
-    (void)ctx;
-    (void)name; (void)ver; (void)apiver;
+    /* Real Redis passes RedisModule_GetApi as the first word of ctx; the exported symbol is a
+     * fallback (older servers / the standalone test harness). */
+    void *getapi = ctx ? ((void **)ctx)[0] : NULL;
+    if (getapi) RedisModule_GetApi = (int (*)(const char *, void **))(uintptr_t)getapi;
+    if (!RedisModule_GetApi) return REDISMODULE_ERR;
     if (RM_GETAPI(Alloc)) return REDISMODULE_ERR;
     RM_GETAPI(Realloc); RM_GETAPI(Free);
     RM_GETAPI(CreateCommand); RM_GETAPI(CreateDataType);
@@ -97,6 +102,13 @@ static inline int RedisModule_Init(RedisModuleCtx *ctx, const char *name, int ve
     RM_GETAPI(ReplyWithSimpleString); RM_GETAPI(ReplyWithNull);
     RM_GETAPI(ReplyWithArray); RM_GETAPI(ReplySetArrayLength); RM_GETAPI(ReplyWithStringBuffer);
     RM_GETAPI(WrongArity);
+    RM_GETAPI(SetModuleAttribs);
+    RM_GETAPI(IsModuleNameBusy);
+    /* Register the module with the server; without this ctx->module is NULL and
+     * RedisModule_CreateDataType() crashes (segfault at load time in redis-server 8). */
+    if (RedisModule_IsModuleNameBusy && RedisModule_IsModuleNameBusy(name)) return REDISMODULE_ERR;
+    if (RedisModule_SetModuleAttribs) RedisModule_SetModuleAttribs(ctx, name, ver, apiver);
+    else if (ctx) return REDISMODULE_ERR;
     return REDISMODULE_OK;
 }
 #endif
