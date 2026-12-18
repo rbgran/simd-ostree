@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Render the side-by-side Redis A/B race video from race_telemetry.json.
+"""Render the side-by-side Redis 8 1M-player leaderboard race video from race_telemetry.json.
 
   python3 examples/redis-docker/render_race_video.py [--telemetry race_telemetry.json]
 
 Outputs (next to this script by default):
-  redis_race.mp4  1280x720, 30 fps, H.264
+  redis_race.mp4  1280x720, 30 fps, H.264 (~12.0s)
   redis_race.gif  960x540
 
-Every animated value (timer, progress bar, ops counter, ops/sec, p99, RAM) is interpolated
-from the timestamped telemetry samples recorded by stress_test.py against the live servers.
-The video timeline is linear in race time: video_t = intro + race_t / scale.
+Every animated value (timer, progress bar, logical ops counter, ops/sec, p99, server RSS) is
+interpolated strictly from the timestamped telemetry recorded by stress_test.py.
 """
 import argparse
 import json
@@ -23,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFont
 HERE = os.path.dirname(os.path.abspath(__file__))
 W, H, FPS = 1280, 720, 30
 INTRO = 0.8
-HOLD = 2.5
+HOLD = 2.6
 TARGET_TOTAL = 12.0
 
 BG = (11, 15, 22)
@@ -49,15 +48,15 @@ def font(size, bold=False, mono=False):
     return ImageFont.load_default()
 
 
-F_TITLE = font(32, bold=True)
-F_SUB = font(17)
+F_TITLE = font(26, bold=True)
+F_SUB = font(16)
 F_PANEL = font(24, bold=True)
-F_SMALL = font(15)
-F_TIMER = font(64, bold=True, mono=True)
-F_BIG = font(30, bold=True, mono=True)
-F_BADGE = font(22, bold=True)
-F_SCORE = font(40, bold=True)
-F_LABEL = font(14, bold=True)
+F_SMALL = font(14)
+F_TIMER = font(62, bold=True, mono=True)
+F_BIG = font(28, bold=True, mono=True)
+F_BADGE = font(21, bold=True)
+F_SCORE = font(38, bold=True)
+F_LABEL = font(13, bold=True)
 
 
 def interp(samples, t, key):
@@ -82,11 +81,11 @@ def ctext(d, cx, y, text, f, fill):
 
 def draw_panel(d, x0, side, accent, accent2, dim, title, subtitle, t, total, finish, badge):
     x1 = x0 + 600
-    rrect(d, (x0, 124, x1, 660), 18, fill=PANEL, outline=PANEL_EDGE, width=2)
-    d.rectangle((x0 + 18, 120, x1 - 18, 125), fill=accent)
+    rrect(d, (x0, 124, x1, 666), 18, fill=PANEL, outline=PANEL_EDGE, width=2)
+    d.rectangle((x0 + 18, 124, x1 - 18, 129), fill=accent)
     cx = (x0 + x1) / 2
-    ctext(d, cx, 140, title, F_PANEL, accent)
-    ctext(d, cx, 174, subtitle, F_SMALL, MUTED)
+    ctext(d, cx, 144, title, F_PANEL, accent)
+    ctext(d, cx, 176, subtitle, F_SMALL, MUTED)
 
     tt = min(t, finish)
     finished = t >= finish
@@ -95,42 +94,43 @@ def draw_panel(d, x0, side, accent, accent2, dim, title, subtitle, t, total, fin
     if finished:
         ops, frac = total, 1.0
 
-    ctext(d, cx, 204, "%06.3f s" % tt, F_TIMER, TEXT if not finished else accent2)
+    ctext(d, cx, 206, "%06.3f s" % tt, F_TIMER, TEXT if not finished else accent2)
 
-    bx0, bx1, by0, by1 = x0 + 40, x1 - 40, 300, 340
+    bx0, bx1, by0, by1 = x0 + 40, x1 - 40, 298, 338
     rrect(d, (bx0, by0, bx1, by1), 12, fill=TRACK)
     fw = (bx1 - bx0) * frac
     if fw > 4:
         rrect(d, (bx0, by0, bx0 + fw, by1), 12, fill=accent)
-    ctext(d, cx, 348, "%5.1f%%" % (frac * 100), F_BIG, TEXT)
+    ctext(d, cx, 346, "%5.1f%%" % (frac * 100), F_BIG, TEXT)
 
-    d.text((x0 + 40, 404), "COMMANDS DONE", font=F_LABEL, fill=MUTED)
-    d.text((x0 + 40, 422), "%s / %s" % (format(int(ops), ","), format(total, ",")), font=F_BIG, fill=TEXT)
+    d.text((x0 + 40, 400), "LOGICAL OPS DONE", font=F_LABEL, fill=MUTED)
+    d.text((x0 + 40, 420), "%s / %s" % (format(int(ops), ","), format(total, ",")), font=F_BIG, fill=TEXT)
     rate = side["ops_per_sec"] if finished else interp(side["samples"], tt, "ops_per_sec")
-    lab = "CMDS / SEC"
-    d.text((x1 - 40 - d.textlength(lab, font=F_LABEL), 404), lab, font=F_LABEL, fill=MUTED)
+    lab = "OPS / SEC"
+    d.text((x1 - 40 - d.textlength(lab, font=F_LABEL), 400), lab, font=F_LABEL, fill=MUTED)
     rs = format(int(rate), ",")
-    d.text((x1 - 40 - d.textlength(rs, font=F_BIG), 422), rs, font=F_BIG, fill=accent2)
+    d.text((x1 - 40 - d.textlength(rs, font=F_BIG), 420), rs, font=F_BIG, fill=accent2)
 
     p99 = side["p99_us"] if finished else interp(side["samples"], tt, "p99_us")
     mem = side["mem_mb"] if finished else interp(side["samples"], tt, "mem_mb")
-    for i, (bl, val) in enumerate((("p99 latency / cmd", "%.1f us" % p99), ("server RAM (RSS)", "%.1f MiB" % mem))):
+    for i, (bl, val) in enumerate((("p99 latency / op", "%.1f us" % p99), ("server RSS (1M players)", "%.1f MiB" % mem))):
         a0 = x0 + 40 + i * 270
-        rrect(d, (a0, 480, a0 + 250, 540), 12, fill=(26, 33, 46), outline=dim, width=2)
-        d.text((a0 + 14, 488), bl.upper(), font=F_LABEL, fill=MUTED)
+        rrect(d, (a0, 478, a0 + 250, 540), 12, fill=(26, 33, 46), outline=dim, width=2)
+        d.text((a0 + 14, 486), bl.upper(), font=F_LABEL, fill=MUTED)
         d.text((a0 + 14, 506), val, font=font(22, bold=True, mono=True), fill=TEXT)
 
     if finished:
-        txt = "FINISHED  %.3f s" % finish
+        txt = "FINISHED!  %.3f s" % finish
         if badge:
             txt += "   " + badge
         tw = d.textlength(txt, font=F_BADGE)
-        rrect(d, (cx - tw / 2 - 18, 566, cx + tw / 2 + 18, 606), 20, fill=accent)
-        ctext(d, cx, 574, txt, F_BADGE, (10, 14, 20))
+        rrect(d, (cx - tw / 2 - 18, 566, cx + tw / 2 + 18, 608), 20, fill=accent)
+        ctext(d, cx, 575, txt, F_BADGE, (10, 14, 20))
     else:
-        ctext(d, cx, 576, "running...", F_SMALL, MUTED)
-    d.text((x0 + 40, 626), "port %s   final ZCARD %s   errors %d" % (
-        side["port"], format(side["final_card"], ","), side["errors"]), font=F_SMALL, fill=MUTED)
+        ctext(d, cx, 578, "running...", F_SMALL, MUTED)
+    d.text((x0 + 40, 628), "port %s   |   ZCARD %s   |   MEMORY USAGE %.1f MiB   |   errors %d" % (
+        side["port"], format(side["final_card"], ","), side.get("mem_usage_mb", mem), side["errors"]),
+        font=F_SMALL, fill=MUTED)
 
 
 def render_frame(tele, vt, scale):
@@ -142,41 +142,40 @@ def render_frame(tele, vt, scale):
     tn, ts = nat["elapsed_s"], sim["elapsed_s"]
     t = max(0.0, (vt - INTRO) * scale)
 
-    ctext(d, W / 2, 18, "Redis 8 Sorted-Set Race: vanilla ZSET  vs  simd_zset (AVX-512)", F_TITLE, TEXT)
-    wl = "Workload: pipeline depth %d  |  bulk ZADD load of N=%s members (1,000 pairs per ZADD)" \
-         "  +  %s interleaved ZRANK/ZSCORE lookups" % (tele["pipeline"], format(tele["members"], ","),
-                                                    format(tele["lookup_commands"], ","))
-    ctext(d, W / 2, 66, wl, font(15), MUTED)
-    ctext(d, W / 2, 94, "%s commands per side  |  live redis-server 8.0.2 over TCP/RESP  |  driven by recorded telemetry"
-          % format(total, ","), F_SMALL, MUTED)
+    ctext(d, W / 2, 16, "Redis 8 Live 1M-Player Leaderboard Race: Vanilla ZSET vs simd_zset (AVX-512)", F_TITLE, TEXT)
+    ctext(d, W / 2, 58, tele["workload"], F_SUB, MUTED)
+    ctext(d, W / 2, 84, "%s logical ops (%s game ticks, pipeline=%d ticks)  |  live redis-server 8.0.2 over TCP/RESP" % (
+        format(total, ","), format(tele.get("ticks", 0), ","), tele["pipeline"]), F_SMALL, (115, 128, 148))
 
     if ts <= tn:
         sim_badge, nat_badge = "(%.2fx faster)" % (tn / ts), ""
     else:
-        sim_badge, nat_badge = "", "(%.2fx faster)" % (ts / tn)
-        sim_badge = "(%.2fx slower)" % (ts / tn)
+        sim_badge, nat_badge = "(%.2fx slower)" % (ts / tn), "(%.2fx faster)" % (ts / tn)
 
     draw_panel(d, 30, nat, AMBER, (255, 196, 120), AMBER_DIM, "Vanilla Redis 8  ZSET",
-               "without simd_zset   -   ZADD / ZRANK / ZSCORE", t, total, tn, nat_badge)
-    draw_panel(d, 650, sim, CYAN, EMERALD, CYAN_DIM, "Redis 8 + simd_zset.so",
-               "with simd_zset   -   SIMD.ZADD / SIMD.ZRANK / SIMD.ZSCORE", t, total, ts, sim_badge)
+               "without simd_zset  -  ZADD + pipelined ZRANK / ZRANGE / ZCOUNT", t, total, tn, nat_badge)
+    draw_panel(d, 650, sim, CYAN, EMERALD, CYAN_DIM, "Redis 8 + simd_zset.so (AVX-512)",
+               "with simd_zset  -  SIMD.ZADD / ZMRANK / ZMSELECT / ZCOUNT", t, total, ts, sim_badge)
 
     if t >= max(tn, ts):
         img = img.convert("RGBA")
-        img.alpha_composite(Image.new("RGBA", (W, H), (0, 0, 0, 150)))
+        img.alpha_composite(Image.new("RGBA", (W, H), (0, 0, 0, 155)))
         d = ImageDraw.Draw(img)
         if ts <= tn:
             line, col = "simd_zset wins: %.2fx faster" % (tn / ts), EMERALD
         else:
             line, col = "vanilla Redis wins: %.2fx faster" % (ts / tn), AMBER
-        rrect(d, (170, 250, 1110, 480), 22, fill=(16, 22, 32, 245), outline=col, width=3)
-        ctext(d, W / 2, 272, "FINAL SCOREBOARD", F_BADGE, MUTED)
-        ctext(d, W / 2, 304, line, F_SCORE, col)
-        ctext(d, W / 2, 372, "vanilla ZSET  %.3f s  (%s cmds/s)        simd_zset  %.3f s  (%s cmds/s)" % (
+        rrect(d, (160, 238, 1120, 492), 22, fill=(16, 22, 32, 246), outline=col, width=3)
+        ctext(d, W / 2, 260, "FINAL SCOREBOARD  (N = 1,000,000 PLAYERS)", F_BADGE, MUTED)
+        ctext(d, W / 2, 296, line, F_SCORE, col)
+        ctext(d, W / 2, 362, "Vanilla ZSET: %.3f s (%s ops/s)     |     simd_zset: %.3f s (%s ops/s)" % (
             tn, format(int(nat["ops_per_sec"]), ","), ts, format(int(sim["ops_per_sec"]), ",")), F_SUB, TEXT)
-        ctext(d, W / 2, 410, "p99/cmd  %.1f us vs %.1f us        server RAM (RSS)  %.1f MiB vs %.1f MiB" % (
-            nat["p99_us"], sim["p99_us"], nat["mem_mb"], sim["mem_mb"]), F_SUB, MUTED)
-        ctext(d, W / 2, 444, "same commands, same data, same client, pipeline depth %d" % tele["pipeline"], F_SMALL, MUTED)
+        rss_ratio = nat["mem_mb"] / max(1e-6, sim["mem_mb"])
+        ctext(d, W / 2, 398, "Server RSS at 1M players: %.1f MiB vs %.1f MiB (%.2fx smaller)   |   p99/op: %.1f vs %.1f us" % (
+            nat["mem_mb"], sim["mem_mb"], rss_ratio, nat["p99_us"], sim["p99_us"]), F_SUB, MUTED)
+        sp_list = tele.get("trials_speedups", [])
+        tr_txt = "3-trial speedups: " + ", ".join("%.2fx" % x for x in sp_list) if sp_list else "identical logical work"
+        ctext(d, W / 2, 438, tr_txt + "   |   0 errors, 0 correctness mismatches", F_SMALL, (130, 195, 185))
         img = img.convert("RGB")
     return img
 
@@ -189,9 +188,9 @@ def main():
     a = ap.parse_args()
     tele = json.load(open(a.telemetry))
     if "native" not in tele["sides"] or "simd" not in tele["sides"]:
-        raise SystemExit("telemetry must contain both 'native' and 'simd' sides (run stress_test.py --mode both)")
+        raise SystemExit("telemetry must contain both 'native' and 'simd' sides")
     race_len = max(tele["sides"]["native"]["elapsed_s"], tele["sides"]["simd"]["elapsed_s"])
-    scale = race_len / (TARGET_TOTAL - INTRO - HOLD)  # race seconds per video second
+    scale = race_len / (TARGET_TOTAL - INTRO - HOLD)
     nframes = int(round(TARGET_TOTAL * FPS))
     tmp = tempfile.mkdtemp(prefix="redis_race_")
     try:

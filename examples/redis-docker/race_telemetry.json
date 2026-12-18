@@ -1,24 +1,28 @@
 {
- "workload": "Pipelined (depth 128) bulk ZADD load of N=300,000 members (1,000 score/member pairs per ZADD) interleaved with 60,000 ZRANK/ZSCORE lookups (200 per load command)",
- "members": 300000,
- "pipeline": 128,
- "total_commands": 60300,
- "load_commands": 300,
- "lookup_commands": 60000,
- "generated_at": "2026-12-18 12:42:05 CST",
- "mem_metric": "redis-server process RSS (MiB); simd_zset uses libc malloc, which Redis INFO memory does not count",
- "timing": "each side runs the identical command stream sequentially from its own client; elapsed time is client-observed wall time",
+ "workload": "1M-Player Live Leaderboard: Score Updates + Lobby Rank Batches + Percentile/Tier Queries",
+ "members": 1000000,
+ "ticks": 2000,
+ "total_commands": 200000,
+ "pipeline": 8,
+ "trials_speedups": [
+  2.692,
+  2.931,
+  3.11
+ ],
+ "speedup_native_over_simd": 2.931,
+ "generated_at": "2026-12-18 12:59:12 CST",
  "sides": {
   "native": {
    "label": "Vanilla Redis ZSET",
    "port": 6398,
-   "elapsed_s": 1.6316,
-   "commands": 60300,
-   "ops_per_sec": 36957.2,
-   "p50_us": 33.37,
-   "p99_us": 60.62,
-   "mem_mb": 49.352,
-   "final_card": 300000,
+   "elapsed_s": 2.1702,
+   "logical_ops": 200000,
+   "ops_per_sec": 92157.5,
+   "p50_us": 9.85,
+   "p99_us": 18.84,
+   "mem_mb": 116.35,
+   "mem_usage_mb": 91.92,
+   "final_card": 1000000,
    "errors": 0,
    "samples": [
     {
@@ -26,251 +30,518 @@
      "ops_done": 0,
      "ops_per_sec": 0.0,
      "p99_us": 0.0,
-     "mem_mb": 11.0
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.0599,
-     "ops_done": 1280,
-     "ops_per_sec": 21371.5,
-     "p99_us": 59.96,
-     "mem_mb": 11.0
+     "elapsed_s": 0.0346,
+     "ops_done": 2400,
+     "ops_per_sec": 69392.2,
+     "p99_us": 14.71,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.115,
-     "ops_done": 2944,
-     "ops_per_sec": 30197.5,
-     "p99_us": 67.76,
-     "mem_mb": 11.723
+     "elapsed_s": 0.0657,
+     "ops_done": 4000,
+     "ops_per_sec": 51461.4,
+     "p99_us": 14.75,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.1716,
-     "ops_done": 5376,
-     "ops_per_sec": 42953.0,
-     "p99_us": 69.77,
-     "mem_mb": 13.145
+     "elapsed_s": 0.0958,
+     "ops_done": 6400,
+     "ops_per_sec": 79752.2,
+     "p99_us": 15.83,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.2223,
-     "ops_done": 7552,
-     "ops_per_sec": 42934.3,
-     "p99_us": 38.33,
-     "mem_mb": 14.879
+     "elapsed_s": 0.1259,
+     "ops_done": 8800,
+     "ops_per_sec": 79756.8,
+     "p99_us": 15.83,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.2729,
-     "ops_done": 9728,
-     "ops_per_sec": 43036.7,
-     "p99_us": 44.96,
-     "mem_mb": 15.828
+     "elapsed_s": 0.1584,
+     "ops_done": 11200,
+     "ops_per_sec": 73829.8,
+     "p99_us": 16.85,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.3251,
-     "ops_done": 11776,
-     "ops_per_sec": 39215.3,
-     "p99_us": 45.15,
-     "mem_mb": 16.945
+     "elapsed_s": 0.1904,
+     "ops_done": 13600,
+     "ops_per_sec": 74885.7,
+     "p99_us": 18.52,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.377,
-     "ops_done": 13568,
-     "ops_per_sec": 34542.2,
-     "p99_us": 58.2,
-     "mem_mb": 18.961
+     "elapsed_s": 0.2205,
+     "ops_done": 15200,
+     "ops_per_sec": 53179.5,
+     "p99_us": 18.52,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.4276,
-     "ops_done": 15616,
-     "ops_per_sec": 40431.1,
-     "p99_us": 58.2,
-     "mem_mb": 20.074
+     "elapsed_s": 0.2506,
+     "ops_done": 17600,
+     "ops_per_sec": 79757.9,
+     "p99_us": 18.52,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.4793,
-     "ops_done": 17664,
-     "ops_per_sec": 39632.1,
-     "p99_us": 53.29,
-     "mem_mb": 21.059
+     "elapsed_s": 0.2807,
+     "ops_done": 20000,
+     "ops_per_sec": 79761.8,
+     "p99_us": 18.52,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.5304,
-     "ops_done": 19840,
-     "ops_per_sec": 42562.3,
-     "p99_us": 37.1,
-     "mem_mb": 21.914
+     "elapsed_s": 0.3128,
+     "ops_done": 22400,
+     "ops_per_sec": 74786.7,
+     "p99_us": 18.52,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.5816,
-     "ops_done": 22016,
-     "ops_per_sec": 42492.2,
-     "p99_us": 36.24,
-     "mem_mb": 23.133
+     "elapsed_s": 0.3429,
+     "ops_done": 24000,
+     "ops_per_sec": 53168.9,
+     "p99_us": 18.52,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.6323,
-     "ops_done": 24192,
-     "ops_per_sec": 42939.6,
-     "p99_us": 35.99,
-     "mem_mb": 24.367
+     "elapsed_s": 0.3753,
+     "ops_done": 26400,
+     "ops_per_sec": 73994.8,
+     "p99_us": 18.52,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.6839,
-     "ops_done": 26240,
-     "ops_per_sec": 39709.5,
-     "p99_us": 35.13,
-     "mem_mb": 27.43
+     "elapsed_s": 0.4054,
+     "ops_done": 28800,
+     "ops_per_sec": 79732.2,
+     "p99_us": 18.52,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.7394,
-     "ops_done": 28032,
-     "ops_per_sec": 32259.1,
-     "p99_us": 60.62,
-     "mem_mb": 28.641
+     "elapsed_s": 0.4364,
+     "ops_done": 31200,
+     "ops_per_sec": 77460.8,
+     "p99_us": 18.52,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.7945,
-     "ops_done": 30080,
-     "ops_per_sec": 37156.8,
-     "p99_us": 60.62,
-     "mem_mb": 29.711
+     "elapsed_s": 0.4672,
+     "ops_done": 33600,
+     "ops_per_sec": 77814.6,
+     "p99_us": 15.96,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.8466,
-     "ops_done": 31872,
-     "ops_per_sec": 34426.3,
-     "p99_us": 44.47,
-     "mem_mb": 30.715
+     "elapsed_s": 0.4973,
+     "ops_done": 35200,
+     "ops_per_sec": 53181.3,
+     "p99_us": 15.96,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.899,
-     "ops_done": 33664,
-     "ops_per_sec": 34212.5,
-     "p99_us": 44.47,
-     "mem_mb": 31.719
+     "elapsed_s": 0.5278,
+     "ops_done": 37600,
+     "ops_per_sec": 78830.5,
+     "p99_us": 15.96,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 0.9538,
-     "ops_done": 35968,
-     "ops_per_sec": 42000.6,
-     "p99_us": 42.64,
-     "mem_mb": 32.922
+     "elapsed_s": 0.5578,
+     "ops_done": 40000,
+     "ops_per_sec": 79772.0,
+     "p99_us": 18.01,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.0072,
-     "ops_done": 38144,
-     "ops_per_sec": 40778.3,
-     "p99_us": 38.54,
-     "mem_mb": 33.973
+     "elapsed_s": 0.5914,
+     "ops_done": 42400,
+     "ops_per_sec": 71630.7,
+     "p99_us": 18.01,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.0587,
-     "ops_done": 40192,
-     "ops_per_sec": 39749.7,
-     "p99_us": 39.47,
-     "mem_mb": 35.055
+     "elapsed_s": 0.6216,
+     "ops_done": 44800,
+     "ops_per_sec": 79433.3,
+     "p99_us": 18.01,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.1096,
-     "ops_done": 42112,
-     "ops_per_sec": 37749.2,
-     "p99_us": 39.47,
-     "mem_mb": 36.109
+     "elapsed_s": 0.6517,
+     "ops_done": 46400,
+     "ops_per_sec": 53174.8,
+     "p99_us": 18.01,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.1614,
-     "ops_done": 44160,
-     "ops_per_sec": 39543.4,
-     "p99_us": 39.69,
-     "mem_mb": 37.117
+     "elapsed_s": 0.6817,
+     "ops_done": 48800,
+     "ops_per_sec": 79752.8,
+     "p99_us": 18.01,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.2117,
-     "ops_done": 46080,
-     "ops_per_sec": 38124.7,
-     "p99_us": 42.53,
-     "mem_mb": 37.82
+     "elapsed_s": 0.7126,
+     "ops_done": 51200,
+     "ops_per_sec": 77757.9,
+     "p99_us": 18.01,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.2642,
-     "ops_done": 48000,
-     "ops_per_sec": 36616.0,
-     "p99_us": 43.62,
-     "mem_mb": 38.66
+     "elapsed_s": 0.7427,
+     "ops_done": 55200,
+     "ops_per_sec": 132921.7,
+     "p99_us": 18.01,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.3208,
-     "ops_done": 50048,
-     "ops_per_sec": 36152.7,
-     "p99_us": 48.36,
-     "mem_mb": 39.773
+     "elapsed_s": 0.7728,
+     "ops_done": 59200,
+     "ops_per_sec": 132917.8,
+     "p99_us": 17.19,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.3743,
-     "ops_done": 52096,
-     "ops_per_sec": 38296.6,
-     "p99_us": 48.36,
-     "mem_mb": 40.871
+     "elapsed_s": 0.8039,
+     "ops_done": 63200,
+     "ops_per_sec": 128811.3,
+     "p99_us": 15.99,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.4247,
-     "ops_done": 53376,
-     "ops_per_sec": 25414.6,
-     "p99_us": 101.73,
-     "mem_mb": 45.66
+     "elapsed_s": 0.834,
+     "ops_done": 68000,
+     "ops_per_sec": 159248.4,
+     "p99_us": 15.99,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.4765,
-     "ops_done": 55168,
-     "ops_per_sec": 34535.9,
-     "p99_us": 101.73,
-     "mem_mb": 46.551
+     "elapsed_s": 0.8651,
+     "ops_done": 72000,
+     "ops_per_sec": 128614.9,
+     "p99_us": 7.63,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.5272,
-     "ops_done": 56832,
-     "ops_per_sec": 32851.4,
-     "p99_us": 57.87,
-     "mem_mb": 47.449
+     "elapsed_s": 0.8988,
+     "ops_done": 76800,
+     "ops_per_sec": 142506.1,
+     "p99_us": 7.8,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.5798,
-     "ops_done": 58496,
-     "ops_per_sec": 31609.8,
-     "p99_us": 49.07,
-     "mem_mb": 48.449
+     "elapsed_s": 0.9298,
+     "ops_done": 80800,
+     "ops_per_sec": 128761.7,
+     "p99_us": 7.8,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.6305,
-     "ops_done": 60160,
-     "ops_per_sec": 32828.9,
-     "p99_us": 53.51,
-     "mem_mb": 49.352
+     "elapsed_s": 0.9599,
+     "ops_done": 84800,
+     "ops_per_sec": 132955.0,
+     "p99_us": 7.8,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.6809,
-     "ops_done": 60300,
-     "ops_per_sec": 2779.4,
-     "p99_us": 53.51,
-     "mem_mb": 49.352
+     "elapsed_s": 0.99,
+     "ops_done": 88800,
+     "ops_per_sec": 132923.0,
+     "p99_us": 7.8,
+     "mem_mb": 116.35
     },
     {
-     "elapsed_s": 1.6316,
-     "ops_done": 60300,
-     "ops_per_sec": 36957.2,
-     "p99_us": 60.62,
-     "mem_mb": 49.352
+     "elapsed_s": 1.0259,
+     "ops_done": 92000,
+     "ops_per_sec": 89270.9,
+     "p99_us": 15.97,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.0617,
+     "ops_done": 94400,
+     "ops_per_sec": 67005.6,
+     "p99_us": 16.64,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.0947,
+     "ops_done": 96800,
+     "ops_per_sec": 72768.3,
+     "p99_us": 17.73,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.1256,
+     "ops_done": 99200,
+     "ops_per_sec": 77464.4,
+     "p99_us": 17.73,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.1587,
+     "ops_done": 101600,
+     "ops_per_sec": 72628.7,
+     "p99_us": 17.73,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.1908,
+     "ops_done": 104000,
+     "ops_per_sec": 74730.0,
+     "p99_us": 17.73,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.224,
+     "ops_done": 106400,
+     "ops_per_sec": 72226.1,
+     "p99_us": 17.73,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.2541,
+     "ops_done": 108000,
+     "ops_per_sec": 53166.7,
+     "p99_us": 17.73,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.2877,
+     "ops_done": 110400,
+     "ops_per_sec": 71582.5,
+     "p99_us": 17.73,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.32,
+     "ops_done": 112800,
+     "ops_per_sec": 74153.7,
+     "p99_us": 17.73,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.3514,
+     "ops_done": 114400,
+     "ops_per_sec": 51042.9,
+     "p99_us": 17.73,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.3815,
+     "ops_done": 116800,
+     "ops_per_sec": 79721.8,
+     "p99_us": 18.56,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.4116,
+     "ops_done": 119200,
+     "ops_per_sec": 79732.0,
+     "p99_us": 20.25,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.4435,
+     "ops_done": 121600,
+     "ops_per_sec": 75107.8,
+     "p99_us": 20.25,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.4736,
+     "ops_done": 123200,
+     "ops_per_sec": 53158.0,
+     "p99_us": 20.25,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.5041,
+     "ops_done": 125600,
+     "ops_per_sec": 78706.0,
+     "p99_us": 20.25,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.5344,
+     "ops_done": 128000,
+     "ops_per_sec": 79149.1,
+     "p99_us": 20.25,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.5684,
+     "ops_done": 130400,
+     "ops_per_sec": 70622.5,
+     "p99_us": 20.25,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.6003,
+     "ops_done": 132800,
+     "ops_per_sec": 75326.2,
+     "p99_us": 20.25,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.631,
+     "ops_done": 136000,
+     "ops_per_sec": 104059.6,
+     "p99_us": 20.25,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.6621,
+     "ops_done": 138400,
+     "ops_per_sec": 77181.3,
+     "p99_us": 18.86,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.6955,
+     "ops_done": 140800,
+     "ops_per_sec": 71878.8,
+     "p99_us": 18.86,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.7307,
+     "ops_done": 144000,
+     "ops_per_sec": 90977.6,
+     "p99_us": 18.84,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.7608,
+     "ops_done": 146400,
+     "ops_per_sec": 79694.6,
+     "p99_us": 17.84,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.791,
+     "ops_done": 150400,
+     "ops_per_sec": 132617.0,
+     "p99_us": 17.84,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.8211,
+     "ops_done": 154400,
+     "ops_per_sec": 132759.0,
+     "p99_us": 17.84,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.8512,
+     "ops_done": 158400,
+     "ops_per_sec": 132974.1,
+     "p99_us": 17.84,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.8821,
+     "ops_done": 162400,
+     "ops_per_sec": 129562.5,
+     "p99_us": 17.84,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.9123,
+     "ops_done": 166400,
+     "ops_per_sec": 132151.5,
+     "p99_us": 8.76,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.9424,
+     "ops_done": 170400,
+     "ops_per_sec": 132901.4,
+     "p99_us": 8.76,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 1.9736,
+     "ops_done": 174400,
+     "ops_per_sec": 128243.0,
+     "p99_us": 9.07,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 2.0054,
+     "ops_done": 178400,
+     "ops_per_sec": 125705.5,
+     "p99_us": 9.24,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 2.036,
+     "ops_done": 182400,
+     "ops_per_sec": 130965.3,
+     "p99_us": 9.24,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 2.0677,
+     "ops_done": 186400,
+     "ops_per_sec": 126083.1,
+     "p99_us": 9.59,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 2.0981,
+     "ops_done": 190400,
+     "ops_per_sec": 131698.4,
+     "p99_us": 9.59,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 2.1284,
+     "ops_done": 194400,
+     "ops_per_sec": 131887.0,
+     "p99_us": 9.59,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 2.1589,
+     "ops_done": 198400,
+     "ops_per_sec": 131046.9,
+     "p99_us": 9.59,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 2.189,
+     "ops_done": 200000,
+     "ops_per_sec": 53158.6,
+     "p99_us": 9.59,
+     "mem_mb": 116.35
+    },
+    {
+     "elapsed_s": 2.1702,
+     "ops_done": 200000,
+     "ops_per_sec": 92157.5,
+     "p99_us": 18.84,
+     "mem_mb": 116.35
     }
    ]
   },
   "simd": {
    "label": "Redis + simd_zset",
    "port": 6399,
-   "elapsed_s": 1.6923,
-   "commands": 60300,
-   "ops_per_sec": 35631.2,
-   "p50_us": 26.15,
-   "p99_us": 86.29,
-   "mem_mb": 42.375,
-   "final_card": 300000,
+   "elapsed_s": 0.7404,
+   "logical_ops": 200000,
+   "ops_per_sec": 270117.4,
+   "p50_us": 2.73,
+   "p99_us": 9.47,
+   "mem_mb": 62.79,
+   "mem_usage_mb": 57.54,
+   "final_card": 1000000,
    "errors": 0,
    "samples": [
     {
@@ -278,248 +549,191 @@
      "ops_done": 0,
      "ops_per_sec": 0.0,
      "p99_us": 0.0,
-     "mem_mb": 10.996
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.0531,
-     "ops_done": 1408,
-     "ops_per_sec": 26513.9,
-     "p99_us": 62.17,
-     "mem_mb": 10.996
-    },
-    {
-     "elapsed_s": 0.1056,
-     "ops_done": 3200,
-     "ops_per_sec": 34133.7,
-     "p99_us": 62.17,
-     "mem_mb": 11.898
-    },
-    {
-     "elapsed_s": 0.1594,
-     "ops_done": 4736,
-     "ops_per_sec": 28558.8,
-     "p99_us": 104.45,
-     "mem_mb": 13.434
-    },
-    {
-     "elapsed_s": 0.2147,
+     "elapsed_s": 0.0317,
      "ops_done": 6400,
-     "ops_per_sec": 30078.6,
-     "p99_us": 104.45,
-     "mem_mb": 13.461
+     "ops_per_sec": 201825.4,
+     "p99_us": 7.48,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.2659,
-     "ops_done": 7936,
-     "ops_per_sec": 30020.0,
-     "p99_us": 104.45,
-     "mem_mb": 13.625
-    },
-    {
-     "elapsed_s": 0.318,
-     "ops_done": 9344,
-     "ops_per_sec": 27021.9,
-     "p99_us": 113.88,
-     "mem_mb": 16.656
-    },
-    {
-     "elapsed_s": 0.3803,
-     "ops_done": 11136,
-     "ops_per_sec": 28748.3,
-     "p99_us": 113.88,
-     "mem_mb": 16.688
-    },
-    {
-     "elapsed_s": 0.4311,
+     "elapsed_s": 0.0618,
      "ops_done": 12800,
-     "ops_per_sec": 32793.5,
-     "p99_us": 113.88,
-     "mem_mb": 16.719
+     "ops_per_sec": 212645.6,
+     "p99_us": 8.99,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.4859,
-     "ops_done": 14464,
-     "ops_per_sec": 30338.0,
-     "p99_us": 65.1,
-     "mem_mb": 17.0
+     "elapsed_s": 0.0919,
+     "ops_done": 18400,
+     "ops_per_sec": 186073.5,
+     "p99_us": 8.99,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.5364,
-     "ops_done": 16000,
-     "ops_per_sec": 30405.2,
-     "p99_us": 90.55,
-     "mem_mb": 17.117
+     "elapsed_s": 0.1232,
+     "ops_done": 24800,
+     "ops_per_sec": 204644.4,
+     "p99_us": 8.99,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.5893,
-     "ops_done": 17664,
-     "ops_per_sec": 31442.4,
-     "p99_us": 90.55,
-     "mem_mb": 17.25
+     "elapsed_s": 0.1544,
+     "ops_done": 30400,
+     "ops_per_sec": 179145.0,
+     "p99_us": 9.0,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.6427,
-     "ops_done": 18688,
-     "ops_per_sec": 19191.0,
-     "p99_us": 169.36,
-     "mem_mb": 25.352
+     "elapsed_s": 0.1883,
+     "ops_done": 38400,
+     "ops_per_sec": 236451.7,
+     "p99_us": 9.0,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.6932,
-     "ops_done": 20224,
-     "ops_per_sec": 30398.8,
-     "p99_us": 169.36,
-     "mem_mb": 25.52
+     "elapsed_s": 0.2184,
+     "ops_done": 44800,
+     "ops_per_sec": 212666.4,
+     "p99_us": 9.0,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.7465,
-     "ops_done": 21888,
-     "ops_per_sec": 31209.8,
-     "p99_us": 169.36,
-     "mem_mb": 25.672
+     "elapsed_s": 0.2485,
+     "ops_done": 52000,
+     "ops_per_sec": 239217.1,
+     "p99_us": 8.8,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.7977,
-     "ops_done": 23424,
-     "ops_per_sec": 30041.1,
-     "p99_us": 60.65,
-     "mem_mb": 25.812
+     "elapsed_s": 0.2786,
+     "ops_done": 56800,
+     "ops_per_sec": 159461.2,
+     "p99_us": 9.35,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.8485,
-     "ops_done": 25472,
-     "ops_per_sec": 40320.6,
-     "p99_us": 61.56,
-     "mem_mb": 25.996
+     "elapsed_s": 0.3103,
+     "ops_done": 63200,
+     "ops_per_sec": 201701.8,
+     "p99_us": 9.85,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.8989,
-     "ops_done": 28032,
-     "ops_per_sec": 50811.3,
-     "p99_us": 47.6,
-     "mem_mb": 26.199
+     "elapsed_s": 0.3412,
+     "ops_done": 68800,
+     "ops_per_sec": 181413.0,
+     "p99_us": 11.45,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 0.9508,
-     "ops_done": 30720,
-     "ops_per_sec": 51696.6,
-     "p99_us": 34.2,
-     "mem_mb": 26.199
+     "elapsed_s": 0.3728,
+     "ops_done": 75200,
+     "ops_per_sec": 202431.4,
+     "p99_us": 11.45,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.0026,
-     "ops_done": 33152,
-     "ops_per_sec": 46971.9,
-     "p99_us": 39.61,
-     "mem_mb": 26.34
+     "elapsed_s": 0.403,
+     "ops_done": 80800,
+     "ops_per_sec": 185477.7,
+     "p99_us": 11.45,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.0533,
-     "ops_done": 35584,
-     "ops_per_sec": 47977.1,
-     "p99_us": 38.36,
-     "mem_mb": 26.512
+     "elapsed_s": 0.4337,
+     "ops_done": 87200,
+     "ops_per_sec": 208411.6,
+     "p99_us": 11.45,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.1038,
-     "ops_done": 36864,
-     "ops_per_sec": 25330.9,
-     "p99_us": 185.38,
-     "mem_mb": 40.621
+     "elapsed_s": 0.4641,
+     "ops_done": 98400,
+     "ops_per_sec": 368270.4,
+     "p99_us": 9.28,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.1564,
-     "ops_done": 39680,
-     "ops_per_sec": 53617.1,
-     "p99_us": 185.38,
-     "mem_mb": 40.82
+     "elapsed_s": 0.4942,
+     "ops_done": 109600,
+     "ops_per_sec": 371656.6,
+     "p99_us": 4.13,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.2081,
-     "ops_done": 42496,
-     "ops_per_sec": 54439.1,
-     "p99_us": 31.42,
-     "mem_mb": 41.031
+     "elapsed_s": 0.5247,
+     "ops_done": 120800,
+     "ops_per_sec": 366936.4,
+     "p99_us": 4.13,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.2595,
-     "ops_done": 45184,
-     "ops_per_sec": 52288.8,
-     "p99_us": 37.5,
-     "mem_mb": 41.23
+     "elapsed_s": 0.5554,
+     "ops_done": 132000,
+     "ops_per_sec": 365696.1,
+     "p99_us": 2.96,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.3099,
-     "ops_done": 47616,
-     "ops_per_sec": 48274.1,
-     "p99_us": 43.19,
-     "mem_mb": 41.414
+     "elapsed_s": 0.5855,
+     "ops_done": 143200,
+     "ops_per_sec": 372165.9,
+     "p99_us": 3.02,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.3609,
-     "ops_done": 49024,
-     "ops_per_sec": 27576.5,
-     "p99_us": 63.86,
-     "mem_mb": 41.535
+     "elapsed_s": 0.6161,
+     "ops_done": 153600,
+     "ops_per_sec": 339907.8,
+     "p99_us": 6.73,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.4167,
-     "ops_done": 50432,
-     "ops_per_sec": 25234.6,
-     "p99_us": 64.56,
-     "mem_mb": 41.645
+     "elapsed_s": 0.6462,
+     "ops_done": 164800,
+     "ops_per_sec": 372205.2,
+     "p99_us": 6.73,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.4687,
-     "ops_done": 51840,
-     "ops_per_sec": 27091.6,
-     "p99_us": 71.22,
-     "mem_mb": 41.734
+     "elapsed_s": 0.6768,
+     "ops_done": 176800,
+     "ops_per_sec": 391156.1,
+     "p99_us": 2.96,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.5191,
-     "ops_done": 53120,
-     "ops_per_sec": 25385.5,
-     "p99_us": 72.62,
-     "mem_mb": 41.844
+     "elapsed_s": 0.7069,
+     "ops_done": 187200,
+     "ops_per_sec": 345585.9,
+     "p99_us": 3.96,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.5718,
-     "ops_done": 54656,
-     "ops_per_sec": 29141.9,
-     "p99_us": 72.62,
-     "mem_mb": 41.965
+     "elapsed_s": 0.7372,
+     "ops_done": 198400,
+     "ops_per_sec": 370112.6,
+     "p99_us": 3.96,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.6224,
-     "ops_done": 56576,
-     "ops_per_sec": 37937.8,
-     "p99_us": 61.67,
-     "mem_mb": 42.102
+     "elapsed_s": 0.7673,
+     "ops_done": 200000,
+     "ops_per_sec": 53161.7,
+     "p99_us": 3.96,
+     "mem_mb": 62.77
     },
     {
-     "elapsed_s": 1.673,
-     "ops_done": 59264,
-     "ops_per_sec": 53149.7,
-     "p99_us": 44.66,
-     "mem_mb": 42.301
-    },
-    {
-     "elapsed_s": 1.7234,
-     "ops_done": 60300,
-     "ops_per_sec": 20558.1,
-     "p99_us": 33.91,
-     "mem_mb": 42.375
-    },
-    {
-     "elapsed_s": 1.6923,
-     "ops_done": 60300,
-     "ops_per_sec": 35631.2,
-     "p99_us": 86.29,
-     "mem_mb": 42.375
+     "elapsed_s": 0.7404,
+     "ops_done": 200000,
+     "ops_per_sec": 270117.4,
+     "p99_us": 9.47,
+     "mem_mb": 62.79
     }
    ]
   }
- },
- "speedup_native_over_simd": 0.964
+ }
 }

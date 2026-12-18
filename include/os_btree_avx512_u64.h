@@ -280,6 +280,153 @@ static inline void osbt64_select_batch(const OSBT64AVX512 *t, const uint32_t *ks
     for (; i < count; ++i) out[i] = osbt64_select(t, ks[i]);
 }
 
+static inline uint32_t osbt64_rank_ex(const OSBT64AVX512 *t, uint64_t key, uint8_t *maybe_tie) {
+    __m512i vkey = _mm512_set1_epi64((long long)key);
+    uint32_t cur = t->root, r = 0;
+    for (uint32_t d = 0; d < t->height; ++d) {
+        const OSBT64Internal *node = &t->internals[cur];
+        uint32_t idx = osbt64_ub16(node->keys, vkey);
+        uint32_t prev = node->prefix[(idx - 1u) & 15u];
+        r += idx ? prev : 0u;
+        cur = node->children[idx];
+    }
+    const OSBT64Leaf *leaf = &t->leaves[cur];
+    uint32_t pos = osbt64_lb16(leaf->keys, vkey);
+    uint32_t rk = r + pos;
+    if (maybe_tie) {
+        uint32_t bkt = (uint32_t)(key >> 32);
+        bool left_ok = (rk == 0) || (pos > 0 && (uint32_t)(leaf->keys[pos - 1] >> 32) != bkt);
+        bool right_ok = (rk + 1 >= t->size) || (pos + 1 < 16 && leaf->keys[pos + 1] != OSBT64_EMPTY && (uint32_t)(leaf->keys[pos + 1] >> 32) != bkt);
+        *maybe_tie = (uint8_t)!(left_ok && right_ok);
+    }
+    return rk;
+}
+
+static inline void osbt64_rank_batch_ex(const OSBT64AVX512 *t, const uint64_t *keys, uint32_t *out, uint8_t *maybe_tie, uint32_t count) {
+    const uint32_t H = t->height, sz = t->size;
+    uint32_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        uint32_t cur[16], rk[16];
+        __m512i vkeys[16];
+        for (int b = 0; b < 16; ++b) {
+            cur[b] = t->root;
+            rk[b] = 0;
+            vkeys[b] = _mm512_set1_epi64((long long)keys[i + b]);
+        }
+        for (uint32_t d = 0; d < H; ++d) {
+            bool next_is_leaf = (d + 1 == H);
+            for (int b = 0; b < 16; ++b) {
+                const OSBT64Internal *node = &t->internals[cur[b]];
+                uint32_t idx = osbt64_ub16(node->keys, vkeys[b]);
+                uint32_t prev = node->prefix[(idx - 1u) & 15u];
+                rk[b] += idx ? prev : 0u;
+                uint32_t nxt = node->children[idx];
+                cur[b] = nxt;
+                if (next_is_leaf) {
+                    const char *p = (const char *)&t->leaves[nxt];
+                    _mm_prefetch(p, _MM_HINT_T0);
+                    _mm_prefetch(p + 64, _MM_HINT_T0);
+                } else {
+                    const char *p = (const char *)&t->internals[nxt];
+                    _mm_prefetch(p, _MM_HINT_T0);
+                    _mm_prefetch(p + 64, _MM_HINT_T0);
+                    _mm_prefetch(p + 128, _MM_HINT_T0);
+                    _mm_prefetch(p + 192, _MM_HINT_T0);
+                }
+            }
+        }
+        for (int b = 0; b < 16; ++b) {
+            const OSBT64Leaf *leaf = &t->leaves[cur[b]];
+            uint32_t pos = osbt64_lb16(leaf->keys, vkeys[b]);
+            uint32_t r = rk[b] + pos;
+            out[i + b] = r;
+            if (maybe_tie) {
+                uint32_t bkt = (uint32_t)(keys[i + b] >> 32);
+                bool left_ok = (r == 0) || (pos > 0 && (uint32_t)(leaf->keys[pos - 1] >> 32) != bkt);
+                bool right_ok = (r + 1 >= sz) || (pos + 1 < 16 && leaf->keys[pos + 1] != OSBT64_EMPTY && (uint32_t)(leaf->keys[pos + 1] >> 32) != bkt);
+                maybe_tie[i + b] = (uint8_t)!(left_ok && right_ok);
+            }
+        }
+    }
+    for (; i < count; ++i) out[i] = osbt64_rank_ex(t, keys[i], maybe_tie ? &maybe_tie[i] : NULL);
+}
+
+static inline void osbt64_rank_batch(const OSBT64AVX512 *t, const uint64_t *keys, uint32_t *out, uint32_t count) {
+    osbt64_rank_batch_ex(t, keys, out, NULL, count);
+}
+
+static inline void osbt64_select_batch_ex(const OSBT64AVX512 *t, const uint32_t *ks, uint64_t *out, uint8_t *maybe_tie, uint32_t count) {
+    const uint32_t H = t->height, sz = t->size;
+    uint32_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        uint32_t cur[16], rem[16];
+        for (int b = 0; b < 16; ++b) { cur[b] = t->root; rem[b] = ks[i + b]; }
+        for (uint32_t d = 0; d < H; ++d) {
+            bool next_is_leaf = (d + 1 == H);
+            for (int b = 0; b < 16; ++b) {
+                const OSBT64Internal *node = &t->internals[cur[b]];
+                uint32_t idx = (uint32_t)_mm_popcnt_u32(_mm512_cmple_epu32_mask(_mm512_load_si512(node->prefix), _mm512_set1_epi32((int)rem[b])));
+                uint32_t prev = node->prefix[(idx - 1u) & 15u];
+                rem[b] -= idx ? prev : 0u;
+                uint32_t nxt = node->children[idx];
+                cur[b] = nxt;
+                if (next_is_leaf) {
+                    const char *p = (const char *)&t->leaves[nxt];
+                    _mm_prefetch(p, _MM_HINT_T0);
+                    _mm_prefetch(p + 64, _MM_HINT_T0);
+                } else {
+                    const char *p = (const char *)&t->internals[nxt];
+                    _mm_prefetch(p + 128, _MM_HINT_T0);
+                    _mm_prefetch(p + 192, _MM_HINT_T0);
+                }
+            }
+        }
+        for (int b = 0; b < 16; ++b) {
+            uint32_t k_idx = ks[i + b];
+            if (k_idx < sz) {
+                const OSBT64Leaf *leaf = &t->leaves[cur[b]];
+                uint32_t pos = rem[b];
+                uint64_t val = leaf->keys[pos];
+                out[i + b] = val;
+                if (maybe_tie) {
+                    uint32_t bkt = (uint32_t)(val >> 32);
+                    bool left_ok = (k_idx == 0) || (pos > 0 && (uint32_t)(leaf->keys[pos - 1] >> 32) != bkt);
+                    bool right_ok = (k_idx + 1 >= sz) || (pos + 1 < 16 && leaf->keys[pos + 1] != OSBT64_EMPTY && (uint32_t)(leaf->keys[pos + 1] >> 32) != bkt);
+                    maybe_tie[i + b] = (uint8_t)!(left_ok && right_ok);
+                }
+            } else {
+                out[i + b] = OSBT64_EMPTY;
+                if (maybe_tie) maybe_tie[i + b] = 0;
+            }
+        }
+    }
+    for (; i < count; ++i) {
+        uint32_t k_idx = ks[i];
+        if (k_idx >= sz) {
+            out[i] = OSBT64_EMPTY;
+            if (maybe_tie) maybe_tie[i] = 0;
+            continue;
+        }
+        uint32_t cur = t->root, rem = k_idx;
+        for (uint32_t d = 0; d < H; ++d) {
+            const OSBT64Internal *node = &t->internals[cur];
+            uint32_t idx = (uint32_t)_mm_popcnt_u32(_mm512_cmple_epu32_mask(_mm512_load_si512(node->prefix), _mm512_set1_epi32((int)rem)));
+            uint32_t prev = node->prefix[(idx - 1u) & 15u];
+            rem -= idx ? prev : 0u;
+            cur = node->children[idx];
+        }
+        const OSBT64Leaf *leaf = &t->leaves[cur];
+        uint64_t val = leaf->keys[rem];
+        out[i] = val;
+        if (maybe_tie) {
+            uint32_t bkt = (uint32_t)(val >> 32);
+            bool left_ok = (k_idx == 0) || (rem > 0 && (uint32_t)(leaf->keys[rem - 1] >> 32) != bkt);
+            bool right_ok = (k_idx + 1 >= sz) || (rem + 1 < 16 && leaf->keys[rem + 1] != OSBT64_EMPTY && (uint32_t)(leaf->keys[rem + 1] >> 32) != bkt);
+            maybe_tie[i] = (uint8_t)!(left_ok && right_ok);
+        }
+    }
+}
+
 static inline void osbt64_internal_insert_split(
     OSBT64Internal *node, uint32_t idx, uint64_t sep_key, uint32_t right_child, uint32_t left_sz
 ) {
