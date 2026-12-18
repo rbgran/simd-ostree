@@ -1,0 +1,10 @@
+[package]
+name = "simd-ostree"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Cache-line-native AVX-512 dynamic order-statistic & range-aggregate B+Trees (with concurrent OLC)"
+
+[lib]
+name = "simd_ostree"
+path = "src/lib.rs"

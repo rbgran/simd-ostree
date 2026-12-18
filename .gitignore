@@ -1,0 +1,13 @@
+tests/fuzz_test
+tests/fuzz_w32
+tests/fuzz_agg
+tests/stress_mt
+benchmarks/bench
+benchmarks/bench_v2
+benchmarks/bench_agg
+benchmarks/bench_mt
+benchmarks/bench_rust
+benchmarks/bench_sharded_batch
+benchmarks/realworld_redis_zset
+benchmarks/realworld_lob
+rust/target/
