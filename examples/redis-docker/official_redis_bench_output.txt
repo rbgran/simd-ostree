@@ -1,0 +1,73 @@
+redis-benchmark: redis-benchmark 8.0.2
+vanilla Redis:   8.0.2 on port 6398
+simd Redis:      8.0.2 on port 6399, modules: vectorset simd_zset 
+system load: 11.90 12.84 13.54  cpus=8
+memtier_benchmark: not installed (not in apt on this host) -> redis-benchmark only
+
+=== Preloading 1000000 players (player:000000000000 .. player:000000999999) into both servers ===
+  preload: native 4.24s, simd 1.21s
+  ZCARD lb: native=1000000 simd=1000000
+  member format check: ZSCORE player:000000999999 native=1298.138 simd=1298.138
+  ZCOUNT lb 20000 50000: native=26822 simd=26822
+
+=== redis-benchmark -c 50 --threads 4 -n 200000 -r 1000000, median of 3 trials ===
+--- unpipelined (-P 1) ---
+    native ZADD (score update)            P=1          56948 req/s  p50=  0.631 ms  p99=  5.447 ms   (trials 66401/56948/53220)
+    native ZRANK                          P=1          49801 req/s  p50=  0.439 ms  p99=  6.615 ms   (trials 44277/49801/72411)
+    native ZREVRANK                       P=1          72333 req/s  p50=  0.519 ms  p99=  4.247 ms   (trials 46948/72333/79586)
+    native ZRANGE 0 9                     P=1          99354 req/s  p50=  0.319 ms  p99=  4.007 ms   (trials 113443/79523/99354)
+    native ZCOUNT 20000 50000             P=1          72333 req/s  p50=  0.279 ms  p99=  5.479 ms   (trials 72333/72176/99552)
+    simd   ZADD (score update)            P=1          88535 req/s  p50=  0.375 ms  p99=  4.263 ms   (trials 88535/88456/99354)
+    simd   ZRANK                          P=1          72516 req/s  p50=  0.327 ms  p99=  5.487 ms   (trials 99651/72516/56738)
+    simd   ZREVRANK                       P=1          61275 req/s  p50=  0.311 ms  p99=  6.383 ms   (trials 61031/72333/61275)
+    simd   ZRANGE 0 9                     P=1          66379 req/s  p50=  0.271 ms  p99=  6.079 ms   (trials 66181/88535/66379)
+    simd   ZCOUNT 20000 50000             P=1          88417 req/s  p50=  0.343 ms  p99=  4.479 ms   (trials 66335/99256/88417)
+--- pipelined (-P 32) ---
+    native ZADD (score update)            P=32         88456 req/s  p50= 14.607 ms  p99= 39.903 ms   (trials 99502/88378/88456)
+    native ZRANK                          P=32        199203 req/s  p50=  5.591 ms  p99= 25.679 ms   (trials 198020/199203/263852)
+    native ZREVRANK                       P=32        158856 req/s  p50=  6.423 ms  p99= 26.783 ms   (trials 197824/158856/113766)
+    native ZRANGE 0 9                     P=32        397614 req/s  p50=  1.647 ms  p99= 10.471 ms   (trials 397614/395257/397614)
+    native ZCOUNT 20000 50000             P=32        393701 req/s  p50=  2.343 ms  p99= 11.687 ms   (trials 393701/396825/393701)
+    simd   ZADD (score update)            P=32        263158 req/s  p50=  4.103 ms  p99= 15.063 ms   (trials 265252/263158/195503)
+    simd   ZRANK                          P=32        263852 req/s  p50=  3.335 ms  p99= 11.327 ms   (trials 264901/263852/263505)
+    simd   ZREVRANK                       P=32        264550 req/s  p50=  5.759 ms  p99= 12.911 ms   (trials 198020/395257/264550)
+    simd   ZRANGE 0 9                     P=32        263852 req/s  p50=  5.855 ms  p99= 16.335 ms   (trials 263505/263852/264901)
+    simd   ZCOUNT 20000 50000             P=32        396040 req/s  p50=  1.303 ms  p99= 11.991 ms   (trials 392157/396040/396040)
+--- batched AVX-512 commands vs native single-op commands ---
+    native ZRANK|P=16                     P=16        113701 req/s  p50=  7.071 ms  p99= 14.559 ms   (trials 99404/113701/113766)
+    native ZRANGE i i|P=16                P=16        394477 req/s  p50=  0.911 ms  p99=  6.287 ms   (trials 394477/392927/396825)
+    native ZRANK|P=256                    P=256       159389 req/s  p50= 48.735 ms  p99=186.751 ms   (trials 198998/158883/159389)
+    native ZRANGE i i|P=256               P=256       785067 req/s  p50= 10.983 ms  p99= 23.471 ms   (trials 769969/785067/791273)
+    simd   SIMD.ZMRANK x16                P=16         61256 req/s  p50=  9.671 ms  p99= 28.767 ms   (trials 56915/72280/61256)
+    simd   SIMD.ZMSELECT x16              P=16         88261 req/s  p50=  7.327 ms  p99= 18.335 ms   (trials 88261/79586/99552)
+    simd   SIMD.ZRANK|P=16                P=16        198020 req/s  p50=  1.919 ms  p99=  9.735 ms   (trials 197628/198020/263852)
+    simd   SIMD.ZRANK|P=256               P=256       264106 req/s  p50= 43.615 ms  p99= 50.207 ms   (trials 264106/263064/395636)
+
+================ SUMMARY (median of 3 trials, 1000000 members) ================
+                           |   Vanilla Redis 8 ZSET         |   Redis 8 + simd_zset          | simd/native
+  command                  |       req/s   p50 ms   p99 ms |       req/s   p50 ms   p99 ms |
+-- Unpipelined -P 1 (latency) --
+  ZADD (score update)      |       56948    0.631    5.447 |       88535    0.375    4.263 |   1.55x
+  ZRANK                    |       49801    0.439    6.615 |       72516    0.327    5.487 |   1.46x
+  ZREVRANK                 |       72333    0.519    4.247 |       61275    0.311    6.383 |   0.85x
+  ZRANGE 0 9               |       99354    0.319    4.007 |       66379    0.271    6.079 |   0.67x
+  ZCOUNT 20000 50000       |       72333    0.279    5.479 |       88417    0.343    4.479 |   1.22x
+-- Pipelined -P 32 (throughput) --
+  ZADD (score update)      |       88456   14.607   39.903 |      263158    4.103   15.063 |   2.98x
+  ZRANK                    |      199203    5.591   25.679 |      263852    3.335   11.327 |   1.32x
+  ZREVRANK                 |      158856    6.423   26.783 |      264550    5.759   12.911 |   1.67x
+  ZRANGE 0 9               |      397614    1.647   10.471 |      263852    5.855   16.335 |   0.66x
+  ZCOUNT 20000 50000       |      393701    2.343   11.687 |      396040    1.303   11.991 |   1.01x
+-- Batched AVX-512 vs native (logical ops/s = requests/s x ops per request) --
+  command                                  |       req/s logical ops/s   p50 ms   p99 ms
+  native ZRANK (P=16)                      |      113701        113701    7.071   14.559
+  native ZRANK (P=256)                     |      159389        159389   48.735  186.751
+  simd   SIMD.ZRANK (P=16)                 |      198020        198020    1.919    9.735
+  simd   SIMD.ZRANK (P=256)                |      264106        264106   43.615   50.207
+  simd   SIMD.ZMRANK x16 (P=16)            |       61256        980092    9.671   28.767
+  native ZRANGE i i (P=16)                 |      394477        394477    0.911    6.287
+  native ZRANGE i i (P=256)                |      785067        785067   10.983   23.471
+  simd   SIMD.ZMSELECT x16 (P=16)          |       88261       1412180    7.327   18.335
+-- Memory at 1000000 members --
+  MEMORY USAGE lb : native 113.29 MiB (118.8 B/elem) | simd 56.83 MiB (59.6 B/elem) | native/simd 1.99x
+  server RSS      : native 135.88 MiB            | simd 87.88 MiB            | native/simd 1.55x  (includes server baseline)
