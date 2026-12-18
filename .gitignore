@@ -11,3 +11,7 @@ benchmarks/bench_sharded_batch
 benchmarks/realworld_redis_zset
 benchmarks/realworld_lob
 rust/target/
+tests/fuzz_u64
+tests/stress_dynshard
+benchmarks/bench_prod
+benchmarks/bench_rust_u64

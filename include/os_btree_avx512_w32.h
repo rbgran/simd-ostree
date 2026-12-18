@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <immintrin.h>
+#include "simd_ostree_alloc.h"
 
 // 32-Wide Cache-Line-Native AVX-512 Dynamic Order-Statistic B+Tree
 // Leaf:     128 bytes (2 cache lines, 32 keys, 0 metadata bytes)
@@ -29,11 +30,13 @@ typedef struct __attribute__((aligned(64))) {
 
 typedef struct {
     OSBT32Leaf *leaves;
+    size_t leaf_mapped;
     uint32_t leaf_cap, leaf_used;
     uint32_t *leaf_free;
     uint32_t leaf_free_len, leaf_free_cap;
 
     OSBT32Internal *internals;
+    size_t internal_mapped;
     uint32_t internal_cap, internal_used;
     uint32_t *internal_free;
     uint32_t internal_free_len, internal_free_cap;
@@ -56,9 +59,10 @@ static inline uint32_t osbt32_alloc_leaf(OSBT32AVX512 *t) {
     } else {
         if (t->leaf_used == t->leaf_cap) {
             uint32_t nc = t->leaf_cap ? t->leaf_cap * 2 : 64;
-            OSBT32Leaf *nl = (OSBT32Leaf *)osbt32_aligned_alloc64((size_t)nc * sizeof(OSBT32Leaf));
-            if (t->leaves) { memcpy(nl, t->leaves, (size_t)t->leaf_cap * sizeof(OSBT32Leaf)); free(t->leaves); }
-            t->leaves = nl;
+            size_t nm = 0;
+            OSBT32Leaf *nl = (OSBT32Leaf *)simd_ostree_alloc_pool((size_t)nc * sizeof(OSBT32Leaf), &nm);
+            if (t->leaves) { memcpy(nl, t->leaves, (size_t)t->leaf_cap * sizeof(OSBT32Leaf)); simd_ostree_free_pool(t->leaves, t->leaf_mapped); }
+            t->leaves = nl; t->leaf_mapped = nm;
             t->leaf_cap = nc;
         }
         id = t->leaf_used++;
@@ -85,9 +89,10 @@ static inline uint32_t osbt32_alloc_internal(OSBT32AVX512 *t) {
     } else {
         if (t->internal_used == t->internal_cap) {
             uint32_t nc = t->internal_cap ? t->internal_cap * 2 : 16;
-            OSBT32Internal *ni = (OSBT32Internal *)osbt32_aligned_alloc64((size_t)nc * sizeof(OSBT32Internal));
-            if (t->internals) { memcpy(ni, t->internals, (size_t)t->internal_cap * sizeof(OSBT32Internal)); free(t->internals); }
-            t->internals = ni;
+            size_t nm = 0;
+            OSBT32Internal *ni = (OSBT32Internal *)simd_ostree_alloc_pool((size_t)nc * sizeof(OSBT32Internal), &nm);
+            if (t->internals) { memcpy(ni, t->internals, (size_t)t->internal_cap * sizeof(OSBT32Internal)); simd_ostree_free_pool(t->internals, t->internal_mapped); }
+            t->internals = ni; t->internal_mapped = nm;
             t->internal_cap = nc;
         }
         id = t->internal_used++;
@@ -118,8 +123,8 @@ static inline void osbt32_init(OSBT32AVX512 *t) {
 }
 
 static inline void osbt32_destroy(OSBT32AVX512 *t) {
-    free(t->leaves); free(t->leaf_free);
-    free(t->internals); free(t->internal_free);
+    simd_ostree_free_pool(t->leaves, t->leaf_mapped); free(t->leaf_free);
+    simd_ostree_free_pool(t->internals, t->internal_mapped); free(t->internal_free);
     memset(t, 0, sizeof(*t));
 }
 

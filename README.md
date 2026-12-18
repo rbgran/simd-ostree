@@ -47,3 +47,36 @@ cd rust && cargo test --release
 
 ## License
 MIT
+
+---
+
+## Production Hardening: 2 MiB Huge Pages, Native 64-Bit Keys & Dynamic Median-Split Sharding
+
+### 1. 2 MiB Huge-Page Slab Allocator (`include/simd_ostree_alloc.h`)
+Large pools (`>= 2 MiB`) allocate via 2 MiB-aligned `mmap` + `madvise(MADV_HUGEPAGE)` (host THP mode: `madvise`), toggleable at runtime via `simd_ostree_hugepages_mode` for exact A/B measurement:
+
+| Size | Page Mode | `AnonHugePages` | `contains` | `rank` (dep) | `select` (dep) | `select_batch(16)` |
+|---|---|---|---|---|---|---|
+| **N = 4M** | 4 KiB (`MADV_NOHUGEPAGE`) | 0 KB | 117.8 ns | 574.4 ns | 504.1 ns | 73.9 ns |
+| **N = 4M** | **2 MiB (`MADV_HUGEPAGE`)** | **26,624 KB** | **107.3 ns (-8.9%)** | **507.4 ns (-11.7%)** | **471.9 ns (-6.4%)** | **53.7 ns (-27.3%)** |
+| **N = 16M** | 4 KiB (`MADV_NOHUGEPAGE`) | 0 KB | 203.7 ns | 1088.7 ns | 1035.4 ns | 106.1 ns |
+| **N = 16M** | **2 MiB (`MADV_HUGEPAGE`)** | **61,440 KB** | **193.9 ns (-4.8%)** | **1040.9 ns (-4.4%)** | **1002.2 ns (-3.2%)** | **95.9 ns (-9.6%)** |
+
+### 2. Native 64-Bit Key AVX-512 B+Tree (`include/os_btree_avx512_u64.h`, Rust `SimdOsSet64`)
+16-wide 64-bit Order-Statistic B+Tree (`OSBT64Leaf` = 128 B / 2 cache lines, 0 metadata bytes; `OSBT64Internal` = 256 B / 4 cache lines) using `2x _mm512_cmple_epu64_mask`, native AVX-512F `vpexpandq` / `vpcompressq`, masked `vpaddd` / `vpsubd`, and `select_batch(16)`:
+
+| Size | Workload | 64-Bit RB-Tree | Rust `BTreeSet<u64>` | **`OSBT64AVX512`** | Speedup vs RB64 |
+|---|---|---|---|---|---|
+| **16K** (13.15 vs 40.0 B/el) | `contains` / `select_batch(16)` / `churn` | 204.2 / 205.4 / 349.1 ns | 158.4 / — / 199.1 ns | **24.9 / 25.7 / 68.8 ns** | **8.2x / 8.0x / 5.1x** |
+| **256K** (13.79 vs 40.0 B/el) | `contains` / `select_batch(16)` / `churn` | 912.3 / 966.6 / 1333.1 ns | 351.0 / — / 281.9 ns | **43.3 / 46.8 / 163.2 ns** | **21.1x / 20.7x / 8.2x** |
+| **4M** (13.58 vs 40.0 B/el) | `contains` / `select_batch(16)` / `churn` | 3412.9 / 3258.2 / 2771.8 ns | 1027.3 / — / 960.6 ns | **226.6 / 92.2 / 619.7 ns** | **15.1x / 35.4x / 4.5x** |
+
+### 3. Dynamic Median-Split Sharded OLC (`include/os_btree_avx512_dynshard.h`, Rust `ConcurrentDynShardedOsSet`)
+Up to 64 OLC subtrees routed via 64-byte-aligned `split_keys[64]` (branchless 4x `_mm512_cmple_epu32_mask` + `popcnt`) under a directory seqlock. Under a **100%-clustered skewed workload** (N = 2M keys inside a 1% keyspace window `[0x40000000, 0x403D0900]`), static `key >> 28` sharding collapses to **1/16 active shards** while `DynShard-OLC` dynamically splits at exact medians into **61/64 balanced shards** (`min = 32,768`, `max = 33,920`):
+
+| Skewed Workload (N = 2M, 1% window) | Structure | 1T | 4T | 8T | 8T Gain |
+|---|---|---|---|---|---|
+| **80% Read / 20% Write** | Static `Sharded-OLC` (1 active shard) | 2.63 M/s | 4.16 M/s | 3.56 M/s | 1.00x |
+| **80% Read / 20% Write** | **`DynShard-OLC` (61 balanced shards)** | 2.04 M/s | 4.67 M/s | **6.18 M/s** | **1.73x** |
+| **50% Read / 50% Write** | Static `Sharded-OLC` (1 active shard) | 2.23 M/s | 2.97 M/s | 2.57 M/s | 1.00x |
+| **50% Read / 50% Write** | **`DynShard-OLC` (61 balanced shards)** | 2.12 M/s | 4.09 M/s | **5.13 M/s** | **2.00x** |

@@ -6,11 +6,13 @@ LDFLAGS := -pthread
 
 all: test
 
-test: tests/fuzz_test tests/fuzz_w32 tests/fuzz_agg tests/stress_mt
+test: tests/fuzz_test tests/fuzz_w32 tests/fuzz_u64 tests/fuzz_agg tests/stress_mt tests/stress_dynshard
 	./tests/fuzz_test
 	./tests/fuzz_w32
 	./tests/fuzz_agg
+	./tests/fuzz_u64
 	./tests/stress_mt
+	./tests/stress_dynshard
 
 tests/fuzz_test: tests/fuzz_test.c include/os_btree_avx512.h benchmarks/os_btree_scalar.h benchmarks/os_rbtree.h
 	$(CC) $(CFLAGS) $< -o $@
@@ -59,3 +61,12 @@ clean:
 	rm -f tests/fuzz_test tests/fuzz_w32 tests/fuzz_agg tests/stress_mt \
 	      benchmarks/bench benchmarks/bench_v2 benchmarks/bench_agg benchmarks/bench_mt \
 	      benchmarks/bench_sharded_batch benchmarks/realworld_redis_zset benchmarks/realworld_lob
+
+tests/fuzz_u64: tests/fuzz_u64.c include/os_btree_avx512_u64.h benchmarks/os_rbtree_u64.h
+	$(CC) $(CFLAGS) $< -o $@
+
+tests/stress_dynshard: tests/stress_dynshard.c include/os_btree_avx512_dynshard.h include/os_btree_avx512_olc.h benchmarks/os_rbtree.h
+	$(CC) $(CFLAGS) $(LDFLAGS) $< -o $@
+
+benchmarks/bench_prod: benchmarks/bench_prod.c include/os_btree_avx512_w32.h include/os_btree_avx512_u64.h include/os_btree_avx512_dynshard.h
+	$(CC) $(CFLAGS) $(LDFLAGS) $< -o $@

@@ -54,6 +54,7 @@ typedef struct __attribute__((aligned(64))) {
 
     _Atomic uint64_t root_meta; // low 32 = root_id, high 32 = height
     _Atomic uint32_t size;
+    _Atomic bool retired;
     pthread_mutex_t write_lock;
 } OSBTOLC;
 
@@ -145,6 +146,7 @@ static inline void olc_init(OSBTOLC *t) {
     uint32_t r = olc_alloc_leaf(t);
     atomic_init(&t->root_meta, olc_pack_meta(r, 0));
     atomic_init(&t->size, 0);
+    atomic_init(&t->retired, false);
 }
 
 static inline void olc_destroy(OSBTOLC *t) {
@@ -468,9 +470,10 @@ static inline void olc_internal_insert_split(
     olc_insert_at32(node->prefix, idx, prev + left_sz);
 }
 
-static inline bool osbt_olc_insert(OSBTOLC *t, uint32_t key) {
+static inline int osbt_olc_insert_ex(OSBTOLC *t, uint32_t key) {
     __m512i vkey = _mm512_set1_epi32((int)key);
     pthread_mutex_lock(&t->write_lock);
+    if (atomic_load_explicit(&t->retired, memory_order_acquire)) { pthread_mutex_unlock(&t->write_lock); return -1; }
 
     uint64_t meta = atomic_load_explicit(&t->root_meta, memory_order_relaxed);
     uint32_t root = (uint32_t)meta, height = (uint32_t)(meta >> 32);
@@ -598,9 +601,12 @@ static inline void olc_internal_remove_child(OSBTOLCInternal *node, uint32_t key
     olc_erase_at32(node->prefix, del_idx, OLC_EMPTY);
 }
 
-static inline bool osbt_olc_erase(OSBTOLC *t, uint32_t key) {
+static inline bool osbt_olc_insert(OSBTOLC *t, uint32_t key) { return osbt_olc_insert_ex(t, key) == 1; }
+
+static inline int osbt_olc_erase_ex(OSBTOLC *t, uint32_t key) {
     __m512i vkey = _mm512_set1_epi32((int)key);
     pthread_mutex_lock(&t->write_lock);
+    if (atomic_load_explicit(&t->retired, memory_order_acquire)) { pthread_mutex_unlock(&t->write_lock); return -1; }
 
     uint64_t meta = atomic_load_explicit(&t->root_meta, memory_order_relaxed);
     uint32_t root = (uint32_t)meta, height = (uint32_t)(meta >> 32);
@@ -765,4 +771,21 @@ static inline bool osbt_olc_erase(OSBTOLC *t, uint32_t key) {
     for (int d = (int)height - 1; d >= 0; --d) olc_ver_unlock(&olc_int_ptr(t, path_node[d])->version, path_ver[d]);
     pthread_mutex_unlock(&t->write_lock);
     return true;
+}
+
+static inline bool osbt_olc_erase(OSBTOLC *t, uint32_t key) { return osbt_olc_erase_ex(t, key) == 1; }
+
+static inline void olc_collect_rec(const OSBTOLC *t, uint32_t id, uint32_t depth, uint32_t height, uint32_t *out, uint32_t *pos) {
+    if (depth == height) {
+        const OSBTOLCLeaf *leaf = olc_leaf_ptr(t, id);
+        uint32_t cnt = olc_cnt32(leaf->keys);
+        memcpy(out + *pos, leaf->keys, cnt * sizeof(uint32_t));
+        *pos += cnt;
+        return;
+    }
+    const OSBTOLCInternal *node = olc_int_ptr(t, id);
+    uint32_t cnt = olc_cnt32(node->prefix);
+    for (uint32_t i = 0; i < cnt; ++i) {
+        olc_collect_rec(t, node->children[i], depth + 1, height, out, pos);
+    }
 }
