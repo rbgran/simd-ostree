@@ -1,4 +1,4 @@
-/* simd_zset_module.c — Redis / Valkey loadable module: SIMD.* numeric sorted set.
+/* simd_zset_module.c — Production Redis / Valkey loadable module: SIMD.* sorted set.
  *
  * Backed by the 16-wide uint64 AVX-512 order-statistic B+Tree (os_btree_avx512_u64.h).
  * Scores are IEEE-754 doubles. Each element is packed into one uint64 key:
@@ -12,17 +12,24 @@
  *   - items[]:  16 bytes/elem (double score, uint32_t off, uint32_t len) indexed directly by id
  *   - arena[]:  contiguous string slab (zero per-member malloc overhead)
  *
- * Commands:
+ * Full RDB persistence (rdb_save/rdb_load), AOF rewrite (aof_rewrite), replication
+ * (ReplicateVerbatim on all mutating commands), and MEMORY USAGE accounting.
+ *
+ * Commands (14):
  *   SIMD.ZADD     key score member [score member ...]
  *   SIMD.ZREM     key member [member ...]
+ *   SIMD.ZINCRBY  key increment member
+ *   SIMD.ZPOPMIN  key [count]
+ *   SIMD.ZPOPMAX  key [count]
  *   SIMD.ZSCORE   key member
  *   SIMD.ZRANK    key member
  *   SIMD.ZREVRANK key member
  *   SIMD.ZCARD    key
  *   SIMD.ZRANGE   key start stop [WITHSCORES]
  *   SIMD.ZCOUNT   key min max          (inclusive; supports -inf / +inf / (exclusive prefix)
- *   SIMD.ZMRANK   key m1 [m2 ...]      (batched AVX-512 osbt64_rank_batch)
- *   SIMD.ZMSELECT key r1 [r2 ...]      (batched AVX-512 osbt64_select_batch)
+ *   SIMD.ZSCAN    key cursor [COUNT count]
+ *   SIMD.ZMRANK   key m1 [m2 ...]      (batched AVX-512 osbt64_rank_batch_ex)
+ *   SIMD.ZMSELECT key r1 [r2 ...]      (batched AVX-512 osbt64_select_batch_ex)
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -38,6 +45,7 @@
 #define SZ_HTAB_EMPTY 0u
 #define SZ_HTAB_TOMB  UINT32_MAX
 #define SZ_ITEM_DEAD  UINT32_MAX
+#define SZ_RDB_VERSION 1ULL
 
 typedef struct {
     double score;
@@ -63,7 +71,6 @@ static inline uint64_t sz_hash(const char *s, uint32_t n) {
     return h;
 }
 
-/* Order-preserving map double -> uint32 (top 32 bits of the IEEE-754 total-order transform). */
 static inline uint32_t sz_sortable(double d) {
     uint64_t u;
     if (d == 0.0) d = 0.0; /* -0 -> +0 */
@@ -163,7 +170,6 @@ void sz_free(SimdZSet *z) {
 
 uint32_t sz_card(const SimdZSet *z) { return z->tree.size; }
 
-/* Returns hash-table slot index or UINT32_MAX; sets *tomb to first tombstone if not found. */
 static inline uint32_t sz_find_slot(const SimdZSet *z, const char *m, uint32_t n, uint32_t *tomb) {
     if (tomb) *tomb = UINT32_MAX;
     if (z->htab_cap == 0) return UINT32_MAX;
@@ -210,12 +216,13 @@ static void sz_release_id(SimdZSet *z, uint32_t id) {
 }
 
 int sz_add(SimdZSet *z, double score, const char *m, uint32_t n) {
+    if (score == 0.0) score = 0.0; /* normalize -0.0 to +0.0 */
     uint32_t tomb;
     uint32_t s = sz_find_slot(z, m, n, &tomb);
     if (s != UINT32_MAX) {
         uint32_t id = z->htab[s] - 1u;
         SZItem *it = &z->items[id];
-        if (it->score != score || (signbit(it->score) != signbit(score) && it->score == 0.0)) {
+        if (it->score != score) {
             osbt64_erase(&z->tree, sz_pack(it->score, id));
             it->score = score;
             osbt64_insert(&z->tree, sz_pack(score, id));
@@ -261,6 +268,21 @@ int sz_rem(SimdZSet *z, const char *m, uint32_t n) {
     z->htab_used--;
     z->htab_tomb++;
     return 1;
+}
+
+/* Remove an element by its known id (used by ZPOPMIN/ZPOPMAX). */
+static void sz_rem_by_id(SimdZSet *z, uint32_t id) {
+    SZItem *it = &z->items[id];
+    uint32_t s = sz_find_slot(z, z->arena + it->off, it->len, NULL);
+    osbt64_erase(&z->tree, sz_pack(it->score, id));
+    z->arena_dead += it->len;
+    it->len = SZ_ITEM_DEAD;
+    sz_release_id(z, id);
+    if (s != UINT32_MAX) {
+        z->htab[s] = SZ_HTAB_TOMB;
+        z->htab_used--;
+        z->htab_tomb++;
+    }
 }
 
 /* ---- exact tie-breaking by (double score, member bytes) ---- */
@@ -309,15 +331,10 @@ static inline uint32_t sz_bucket_end(const SimdZSet *z, uint32_t bucket) {
     return (bucket == 0xFFFFFFFFu) ? z->tree.size : osbt64_rank(&z->tree, (uint64_t)(bucket + 1u) << 32);
 }
 
-static void sz_fetch_slice(const SimdZSet *z, uint32_t lo, uint32_t cnt, uint64_t *out) {
-    uint32_t ks_stack[64];
-    uint32_t *ks = cnt <= 64 ? ks_stack : (uint32_t *)malloc((size_t)cnt * sizeof(uint32_t));
-    for (uint32_t i = 0; i < cnt; ++i) ks[i] = lo + i;
-    osbt64_select_batch(&z->tree, ks, out, cnt);
-    if (ks != ks_stack) free(ks);
+static inline void sz_fetch_slice(const SimdZSet *z, uint32_t lo, uint32_t cnt, uint64_t *out) {
+    osbt64_copy_slice(&z->tree, lo, cnt, out);
 }
 
-/* Exact rank of a key known to be present, resolving any same-bucket ties locally. */
 static long sz_rank_resolve_tie(const SimdZSet *z, uint64_t key) {
     uint32_t bucket = (uint32_t)(key >> 32);
     uint32_t bs = sz_bucket_start(z, bucket);
@@ -336,7 +353,6 @@ static long sz_rank_resolve_tie(const SimdZSet *z, uint64_t key) {
     return (long)(bs + less);
 }
 
-/* 0-based rank in total order, or -1 if missing. Single tree walk when bucket is unique. */
 long sz_rank(const SimdZSet *z, const char *m, uint32_t n) {
     uint32_t s = sz_find_slot(z, m, n, NULL);
     if (s == UINT32_MAX) return -1;
@@ -348,7 +364,6 @@ long sz_rank(const SimdZSet *z, const char *m, uint32_t n) {
     return sz_rank_resolve_tie(z, key);
 }
 
-/* Resolve exact key at global rank idx when its bucket may contain ties. */
 static uint64_t sz_select_resolve_tie(const SimdZSet *z, uint32_t idx, uint64_t raw_key) {
     uint32_t bucket = (uint32_t)(raw_key >> 32);
     uint32_t bs = sz_bucket_start(z, bucket);
@@ -371,9 +386,9 @@ const char *sz_member_by_id(const SimdZSet *z, uint32_t id, uint32_t *len, doubl
     return z->arena + it->off;
 }
 
-/* O(log N + k) ZRANGE with Redis index semantics (negative = from end).
- * Caller frees *ids_out. Returns count; *offset_out is always 0. */
-uint32_t sz_range(SimdZSet *z, long start, long stop, uint32_t **ids_out, uint32_t *offset_out) {
+/* Fill caller-provided buffer (or heap-allocate if cnt > stack_cap) with sorted ids for [start, stop].
+ * O(1) zero-allocation fast path when start == 0 and the slice fits in leftmost_leaf! */
+static uint32_t sz_range_into(const SimdZSet *z, long start, long stop, uint32_t *stack_buf, uint32_t stack_cap, uint32_t **out_ptr) {
     uint32_t n = z->tree.size;
     long ln = (long)n;
     if (start < 0) start += ln;
@@ -381,13 +396,44 @@ uint32_t sz_range(SimdZSet *z, long start, long stop, uint32_t **ids_out, uint32
     if (start < 0) start = 0;
     if (stop >= ln) stop = ln - 1;
     if (n == 0 || start > stop || start >= ln) {
-        *ids_out = NULL;
-        *offset_out = 0;
+        *out_ptr = NULL;
         return 0;
     }
     uint32_t lo = (uint32_t)start;
     uint32_t hi = (uint32_t)stop;
     uint32_t cnt = hi - lo + 1u;
+    if (cnt == 0) { *out_ptr = NULL; return 0; }
+
+    /* Ultra-fast O(1) leftmost-leaf path for ZRANGE 0 k (e.g., ZRANGE 0 9 top-10 leaderboard) */
+    if (lo == 0 && cnt <= 16u) {
+        const OSBT64Leaf *lf = &z->tree.leaves[z->tree.leftmost_leaf];
+        uint32_t lcnt = osbt64_cnt_u64(lf->keys);
+        if (cnt <= lcnt) {
+            uint32_t b_last = (uint32_t)(lf->keys[cnt - 1u] >> 32);
+            int right_splits = 0;
+            if (cnt < lcnt) {
+                right_splits = ((uint32_t)(lf->keys[cnt] >> 32) == b_last);
+            } else if (cnt < n) {
+                right_splits = ((uint32_t)(osbt64_select(&z->tree, cnt) >> 32) == b_last);
+            }
+            if (!right_splits) {
+                uint64_t keys[16];
+                memcpy(keys, lf->keys, (size_t)cnt * sizeof(uint64_t));
+                uint32_t i = 0;
+                while (i < cnt) {
+                    uint32_t bkt = (uint32_t)(keys[i] >> 32);
+                    uint32_t j = i + 1u;
+                    while (j < cnt && (uint32_t)(keys[j] >> 32) == bkt) j++;
+                    if (j - i > 1u) sz_sort_tie_run(z, keys + i, j - i);
+                    i = j;
+                }
+                uint32_t *dst = (cnt <= stack_cap) ? stack_buf : (uint32_t *)malloc((size_t)cnt * sizeof(uint32_t));
+                for (uint32_t t = 0; t < cnt; ++t) dst[t] = (uint32_t)keys[t];
+                *out_ptr = dst;
+                return cnt;
+            }
+        }
+    }
 
     uint64_t keys_stack[64];
     uint64_t *keys = cnt <= 64 ? keys_stack : (uint64_t *)malloc((size_t)cnt * sizeof(uint64_t));
@@ -413,7 +459,6 @@ uint32_t sz_range(SimdZSet *z, long start, long stop, uint32_t **ids_out, uint32
         work_heap = 1;
     }
 
-    /* Sort only contiguous tie runs sharing the same 32-bit bucket. */
     uint32_t i = 0;
     while (i < work_cnt) {
         uint32_t bkt = (uint32_t)(work[i] >> 32);
@@ -423,16 +468,20 @@ uint32_t sz_range(SimdZSet *z, long start, long stop, uint32_t **ids_out, uint32
         i = j;
     }
 
-    uint32_t *ids = (uint32_t *)malloc((size_t)cnt * sizeof(uint32_t));
+    uint32_t *dst = (cnt <= stack_cap) ? stack_buf : (uint32_t *)malloc((size_t)cnt * sizeof(uint32_t));
     uint32_t shift = lo - ext_lo;
-    for (uint32_t t = 0; t < cnt; ++t) ids[t] = (uint32_t)work[shift + t];
+    for (uint32_t t = 0; t < cnt; ++t) dst[t] = (uint32_t)work[shift + t];
     if (work_heap) free(work);
-    *ids_out = ids;
-    *offset_out = 0;
+    *out_ptr = dst;
     return cnt;
 }
 
-/* O(log N) ZCOUNT: inclusive [min, max]; excl for '(' prefix; inf = -1 (-inf) / +1 (+inf). */
+/* Public engine API (caller frees *ids_out). */
+uint32_t sz_range(SimdZSet *z, long start, long stop, uint32_t **ids_out, uint32_t *offset_out) {
+    *offset_out = 0;
+    return sz_range_into(z, start, stop, NULL, 0, ids_out);
+}
+
 uint32_t sz_count(SimdZSet *z, double min, int min_excl, int min_inf, double max, int max_excl, int max_inf) {
     if (z->tree.size == 0) return 0;
     if (min_inf < 0) min = -INFINITY;
@@ -494,7 +543,6 @@ uint32_t sz_count(SimdZSet *z, double min, int min_excl, int min_inf, double max
     return c;
 }
 
-/* Batched AVX-512 rank lookup: ranks_out[i] = 0-based rank or -1 if missing. */
 void sz_mrank(const SimdZSet *z, const char *const *members, const uint32_t *lens, uint32_t count, long *ranks_out) {
     uint32_t idx_stack[64];
     uint64_t key_stack[64];
@@ -527,7 +575,6 @@ void sz_mrank(const SimdZSet *z, const char *const *members, const uint32_t *len
     if (pidx != idx_stack) { free(pidx); free(qkeys); free(qrks); free(qtie); }
 }
 
-/* Batched AVX-512 select lookup: ids_out[i] = member id or UINT32_MAX if out of range. */
 void sz_mselect(const SimdZSet *z, const long *ranks, uint32_t count, uint32_t *ids_out) {
     uint32_t sz = z->tree.size;
     uint32_t idx_stack[64];
@@ -568,12 +615,65 @@ void sz_mselect(const SimdZSet *z, const long *ranks, uint32_t count, uint32_t *
 
 static RedisModuleType *SimdZSetType = NULL;
 
-static void *sz_rdb_load(RedisModuleIO *rdb, int encver) { (void)rdb; (void)encver; return NULL; }
-static void sz_rdb_save(RedisModuleIO *rdb, void *value) { (void)rdb; (void)value; }
-static void sz_type_free(void *value) { if (value) { sz_free((SimdZSet *)value); RedisModule_Free(value); } }
-static size_t sz_type_mem_usage(const void *value) { return value ? sz_memory_bytes((const SimdZSet *)value) : 0; }
+static void format_score(double sc, char *buf, size_t cap) {
+    if (isinf(sc)) snprintf(buf, cap, "%s", sc > 0 ? "+inf" : "-inf");
+    else snprintf(buf, cap, "%.17g", sc == 0.0 ? 0.0 : sc);
+}
 
-/* Open key; create if create && missing. Returns -1 and replies on WRONGTYPE. */
+static void *sz_rdb_load(RedisModuleIO *rdb, int encver) {
+    if (encver != 0) return NULL;
+    uint64_t ver = RedisModule_LoadUnsigned(rdb);
+    if (ver != SZ_RDB_VERSION) return NULL;
+    uint64_t count = RedisModule_LoadUnsigned(rdb);
+    SimdZSet *z = (SimdZSet *)RedisModule_Alloc(sizeof(SimdZSet));
+    sz_init(z);
+    for (uint64_t i = 0; i < count; ++i) {
+        double sc = RedisModule_LoadDouble(rdb);
+        size_t len = 0;
+        char *m = RedisModule_LoadStringBuffer(rdb, &len);
+        if (!m) { sz_free(z); RedisModule_Free(z); return NULL; }
+        sz_add(z, sc, m, (uint32_t)len);
+        RedisModule_Free(m);
+    }
+    return z;
+}
+
+static void sz_rdb_save(RedisModuleIO *rdb, void *value) {
+    const SimdZSet *z = (const SimdZSet *)value;
+    RedisModule_SaveUnsigned(rdb, SZ_RDB_VERSION);
+    RedisModule_SaveUnsigned(rdb, (uint64_t)z->tree.size);
+    for (uint32_t id = 0; id < z->id_next; ++id) {
+        const SZItem *it = &z->items[id];
+        if (it->len != SZ_ITEM_DEAD) {
+            RedisModule_SaveDouble(rdb, it->score);
+            RedisModule_SaveStringBuffer(rdb, z->arena + it->off, it->len);
+        }
+    }
+}
+
+static void sz_aof_rewrite(RedisModuleIO *aof, RedisModuleString *key, void *value) {
+    const SimdZSet *z = (const SimdZSet *)value;
+    char sbuf[64];
+    for (uint32_t id = 0; id < z->id_next; ++id) {
+        const SZItem *it = &z->items[id];
+        if (it->len != SZ_ITEM_DEAD) {
+            format_score(it->score, sbuf, sizeof sbuf);
+            RedisModule_EmitAOF(aof, "SIMD.ZADD", "scb", key, sbuf, z->arena + it->off, (size_t)it->len);
+        }
+    }
+}
+
+static void sz_type_free(void *value) {
+    if (value) {
+        sz_free((SimdZSet *)value);
+        RedisModule_Free(value);
+    }
+}
+
+static size_t sz_type_mem_usage(const void *value) {
+    return value ? sz_memory_bytes((const SimdZSet *)value) : 0;
+}
+
 static int open_zset(RedisModuleCtx *ctx, RedisModuleString *name, int write, int create, SimdZSet **z, RedisModuleKey **kp) {
     RedisModuleKey *key = RedisModule_OpenKey(ctx, name, write ? REDISMODULE_WRITE : REDISMODULE_READ);
     int kt = RedisModule_KeyType(key);
@@ -617,7 +717,7 @@ static int parse_long(RedisModuleString *s, long *out) {
 int SimdZAdd_RedisCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
     if (argc < 4 || (argc % 2) != 0) { RedisModule_WrongArity(ctx); return REDISMODULE_OK; }
     for (int i = 2; i < argc; i += 2) {
-        double d;
+        double d = 0.0;
         if (!parse_double(argv[i], &d)) {
             RedisModule_ReplyWithError(ctx, "ERR value is not a valid float");
             return REDISMODULE_OK;
@@ -632,6 +732,7 @@ int SimdZAdd_RedisCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int arg
         added += sz_add(z, d, m, (uint32_t)n);
     }
     RedisModule_CloseKey(kp);
+    if (RedisModule_ReplicateVerbatim) RedisModule_ReplicateVerbatim(ctx);
     RedisModule_ReplyWithLongLong(ctx, added);
     return REDISMODULE_OK;
 }
@@ -650,9 +751,79 @@ int SimdZRem_RedisCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int arg
         if (sz_card(z) == 0) RedisModule_DeleteKey(kp);
     }
     RedisModule_CloseKey(kp);
+    if (removed > 0 && RedisModule_ReplicateVerbatim) RedisModule_ReplicateVerbatim(ctx);
     RedisModule_ReplyWithLongLong(ctx, removed);
     return REDISMODULE_OK;
 }
+
+int SimdZIncrBy_RedisCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
+    if (argc != 4) { RedisModule_WrongArity(ctx); return REDISMODULE_OK; }
+    double inc = 0.0;
+    if (!parse_double(argv[2], &inc)) {
+        RedisModule_ReplyWithError(ctx, "ERR value is not a valid float");
+        return REDISMODULE_OK;
+    }
+    SimdZSet *z; RedisModuleKey *kp;
+    if (open_zset(ctx, argv[1], 1, 1, &z, &kp) < 0) { RedisModule_CloseKey(kp); return REDISMODULE_OK; }
+    size_t n; const char *m = RedisModule_StringPtrLen(argv[3], &n);
+    double cur = 0.0;
+    double ns = sz_score(z, m, (uint32_t)n, &cur) ? (cur + inc) : inc;
+    if (isnan(ns)) {
+        if (sz_card(z) == 0) RedisModule_DeleteKey(kp);
+        RedisModule_CloseKey(kp);
+        RedisModule_ReplyWithError(ctx, "ERR resulting score is not a number (NaN)");
+        return REDISMODULE_OK;
+    }
+    if (ns == 0.0) ns = 0.0;
+    sz_add(z, ns, m, (uint32_t)n);
+    RedisModule_CloseKey(kp);
+    if (RedisModule_ReplicateVerbatim) RedisModule_ReplicateVerbatim(ctx);
+    RedisModule_ReplyWithDouble(ctx, ns);
+    return REDISMODULE_OK;
+}
+
+static int zpop_generic(RedisModuleCtx *ctx, RedisModuleString **argv, int argc, int is_max) {
+    if (argc != 2 && argc != 3) { RedisModule_WrongArity(ctx); return REDISMODULE_OK; }
+    long req = 1;
+    if (argc == 3) {
+        if (!parse_long(argv[2], &req) || req < 0) {
+            RedisModule_ReplyWithError(ctx, "ERR value is out of range, must be positive");
+            return REDISMODULE_OK;
+        }
+    }
+    SimdZSet *z; RedisModuleKey *kp;
+    int r = open_zset(ctx, argv[1], 1, 0, &z, &kp);
+    if (r < 0) { RedisModule_CloseKey(kp); return REDISMODULE_OK; }
+    if (r == 0 || req == 0 || sz_card(z) == 0) {
+        RedisModule_CloseKey(kp);
+        RedisModule_ReplyWithArray(ctx, 0);
+        return REDISMODULE_OK;
+    }
+    uint32_t card = sz_card(z);
+    uint32_t cnt = (uint32_t)(req > (long)card ? (long)card : req);
+    long st = is_max ? (long)(card - cnt) : 0;
+    long sp = is_max ? (long)(card - 1u) : (long)(cnt - 1u);
+    uint32_t id_stack[64];
+    uint32_t *ids = NULL;
+    uint32_t got = sz_range_into(z, st, sp, id_stack, 64, &ids);
+    RedisModule_ReplyWithArray(ctx, (long)got * 2);
+    for (uint32_t i = 0; i < got; ++i) {
+        uint32_t id = ids[is_max ? (got - 1u - i) : i];
+        uint32_t len; double sc;
+        const char *m = sz_member_by_id(z, id, &len, &sc);
+        RedisModule_ReplyWithStringBuffer(ctx, m, len);
+        RedisModule_ReplyWithDouble(ctx, sc);
+    }
+    for (uint32_t i = 0; i < got; ++i) sz_rem_by_id(z, ids[i]);
+    if (ids && ids != id_stack) free(ids);
+    if (sz_card(z) == 0) RedisModule_DeleteKey(kp);
+    RedisModule_CloseKey(kp);
+    if (got > 0 && RedisModule_ReplicateVerbatim) RedisModule_ReplicateVerbatim(ctx);
+    return REDISMODULE_OK;
+}
+
+int SimdZPopMin_RedisCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) { return zpop_generic(ctx, argv, argc, 0); }
+int SimdZPopMax_RedisCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) { return zpop_generic(ctx, argv, argc, 1); }
 
 int SimdZScore_RedisCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
     if (argc != 3) { RedisModule_WrongArity(ctx); return REDISMODULE_OK; }
@@ -715,16 +886,17 @@ int SimdZRange_RedisCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int a
     int r = open_zset(ctx, argv[1], 0, 0, &z, &kp);
     if (r < 0) { RedisModule_CloseKey(kp); return REDISMODULE_OK; }
     if (r == 0) { RedisModule_CloseKey(kp); RedisModule_ReplyWithArray(ctx, 0); return REDISMODULE_OK; }
-    uint32_t *ids, off;
-    uint32_t cnt = sz_range(z, start, stop, &ids, &off);
+    uint32_t id_stack[64];
+    uint32_t *ids = NULL;
+    uint32_t cnt = sz_range_into(z, start, stop, id_stack, 64, &ids);
     RedisModule_ReplyWithArray(ctx, withscores ? (long)cnt * 2 : (long)cnt);
     for (uint32_t i = 0; i < cnt; ++i) {
         uint32_t len; double sc;
-        const char *m = sz_member_by_id(z, ids[off + i], &len, &sc);
+        const char *m = sz_member_by_id(z, ids[i], &len, &sc);
         RedisModule_ReplyWithStringBuffer(ctx, m, len);
         if (withscores) RedisModule_ReplyWithDouble(ctx, sc);
     }
-    free(ids);
+    if (ids && ids != id_stack) free(ids);
     RedisModule_CloseKey(kp);
     return REDISMODULE_OK;
 }
@@ -755,6 +927,61 @@ int SimdZCount_RedisCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int a
     long long c = r > 0 ? sz_count(z, mn, mn_ex, mn_inf, mx, mx_ex, mx_inf) : 0;
     RedisModule_CloseKey(kp);
     RedisModule_ReplyWithLongLong(ctx, c);
+    return REDISMODULE_OK;
+}
+
+int SimdZScan_RedisCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
+    if (argc != 3 && argc != 5) { RedisModule_WrongArity(ctx); return REDISMODULE_OK; }
+    long cursor = 0, count = 10;
+    if (!parse_long(argv[2], &cursor) || cursor < 0) {
+        RedisModule_ReplyWithError(ctx, "ERR invalid cursor");
+        return REDISMODULE_OK;
+    }
+    if (argc == 5) {
+        size_t n; const char *opt = RedisModule_StringPtrLen(argv[3], &n);
+        if (n != 5 || strncasecmp(opt, "COUNT", 5) != 0) {
+            RedisModule_ReplyWithError(ctx, "ERR syntax error");
+            return REDISMODULE_OK;
+        }
+        if (!parse_long(argv[4], &count) || count <= 0) {
+            RedisModule_ReplyWithError(ctx, "ERR value is not an integer or out of range");
+            return REDISMODULE_OK;
+        }
+    }
+    SimdZSet *z; RedisModuleKey *kp;
+    int r = open_zset(ctx, argv[1], 0, 0, &z, &kp);
+    if (r < 0) { RedisModule_CloseKey(kp); return REDISMODULE_OK; }
+    if (r == 0 || (uint32_t)cursor >= z->id_next) {
+        RedisModule_CloseKey(kp);
+        RedisModule_ReplyWithArray(ctx, 2);
+        RedisModule_ReplyWithStringBuffer(ctx, "0", 1);
+        RedisModule_ReplyWithArray(ctx, 0);
+        return REDISMODULE_OK;
+    }
+    uint32_t id_stack[64];
+    uint32_t cap = (uint32_t)count;
+    uint32_t *ids = cap <= 64 ? id_stack : (uint32_t *)malloc((size_t)cap * sizeof(uint32_t));
+    uint32_t got = 0;
+    uint32_t cur = (uint32_t)cursor;
+    while (cur < z->id_next && got < cap) {
+        if (z->items[cur].len != SZ_ITEM_DEAD) ids[got++] = cur;
+        cur++;
+    }
+    while (cur < z->id_next && z->items[cur].len == SZ_ITEM_DEAD) cur++;
+    uint32_t next_cur = (cur >= z->id_next) ? 0u : cur;
+    char cbuf[32];
+    int clen = snprintf(cbuf, sizeof cbuf, "%u", next_cur);
+    RedisModule_ReplyWithArray(ctx, 2);
+    RedisModule_ReplyWithStringBuffer(ctx, cbuf, (size_t)clen);
+    RedisModule_ReplyWithArray(ctx, (long)got * 2);
+    for (uint32_t i = 0; i < got; ++i) {
+        uint32_t len; double sc;
+        const char *m = sz_member_by_id(z, ids[i], &len, &sc);
+        RedisModule_ReplyWithStringBuffer(ctx, m, len);
+        RedisModule_ReplyWithDouble(ctx, sc);
+    }
+    if (ids != id_stack) free(ids);
+    RedisModule_CloseKey(kp);
     return REDISMODULE_OK;
 }
 
@@ -843,18 +1070,23 @@ int RedisModule_OnLoad(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) 
     tm.version = REDISMODULE_TYPE_METHOD_VERSION;
     tm.rdb_load = sz_rdb_load;
     tm.rdb_save = sz_rdb_save;
-    tm.mem_usage = (void *)sz_type_mem_usage;
+    tm.aof_rewrite = sz_aof_rewrite;
+    tm.mem_usage = sz_type_mem_usage;
     tm.free = sz_type_free;
     SimdZSetType = RedisModule_CreateDataType(ctx, "simd_zset", 0, &tm);
     if (!SimdZSetType) return REDISMODULE_ERR;
     if (RedisModule_CreateCommand(ctx, "SIMD.ZADD",     SimdZAdd_RedisCommand,     "write",    1, 1, 1) == REDISMODULE_ERR ||
         RedisModule_CreateCommand(ctx, "SIMD.ZREM",     SimdZRem_RedisCommand,     "write",    1, 1, 1) == REDISMODULE_ERR ||
+        RedisModule_CreateCommand(ctx, "SIMD.ZINCRBY",  SimdZIncrBy_RedisCommand,  "write",    1, 1, 1) == REDISMODULE_ERR ||
+        RedisModule_CreateCommand(ctx, "SIMD.ZPOPMIN",  SimdZPopMin_RedisCommand,  "write",    1, 1, 1) == REDISMODULE_ERR ||
+        RedisModule_CreateCommand(ctx, "SIMD.ZPOPMAX",  SimdZPopMax_RedisCommand,  "write",    1, 1, 1) == REDISMODULE_ERR ||
         RedisModule_CreateCommand(ctx, "SIMD.ZSCORE",   SimdZScore_RedisCommand,   "readonly", 1, 1, 1) == REDISMODULE_ERR ||
         RedisModule_CreateCommand(ctx, "SIMD.ZRANK",    SimdZRank_RedisCommand,    "readonly", 1, 1, 1) == REDISMODULE_ERR ||
         RedisModule_CreateCommand(ctx, "SIMD.ZREVRANK", SimdZRevRank_RedisCommand, "readonly", 1, 1, 1) == REDISMODULE_ERR ||
         RedisModule_CreateCommand(ctx, "SIMD.ZCARD",    SimdZCard_RedisCommand,    "readonly", 1, 1, 1) == REDISMODULE_ERR ||
         RedisModule_CreateCommand(ctx, "SIMD.ZRANGE",   SimdZRange_RedisCommand,   "readonly", 1, 1, 1) == REDISMODULE_ERR ||
         RedisModule_CreateCommand(ctx, "SIMD.ZCOUNT",   SimdZCount_RedisCommand,   "readonly", 1, 1, 1) == REDISMODULE_ERR ||
+        RedisModule_CreateCommand(ctx, "SIMD.ZSCAN",    SimdZScan_RedisCommand,    "readonly", 1, 1, 1) == REDISMODULE_ERR ||
         RedisModule_CreateCommand(ctx, "SIMD.ZMRANK",   SimdZMRank_RedisCommand,   "readonly", 1, 1, 1) == REDISMODULE_ERR ||
         RedisModule_CreateCommand(ctx, "SIMD.ZMSELECT", SimdZMSelect_RedisCommand, "readonly", 1, 1, 1) == REDISMODULE_ERR)
         return REDISMODULE_ERR;

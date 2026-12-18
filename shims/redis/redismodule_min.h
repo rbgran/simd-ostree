@@ -23,6 +23,8 @@ typedef struct RedisModuleBlockedClient RedisModuleBlockedClient;
 typedef int (*RedisModuleCmdFunc)(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
 typedef void *(*RedisModuleTypeLoadFunc)(RedisModuleIO *rdb, int encver);
 typedef void (*RedisModuleTypeSaveFunc)(RedisModuleIO *rdb, void *value);
+typedef void (*RedisModuleTypeRewriteFunc)(RedisModuleIO *aof, RedisModuleString *key, void *value);
+typedef size_t (*RedisModuleTypeMemUsageFunc)(const void *value);
 typedef void (*RedisModuleTypeFreeFunc)(void *value);
 
 #define REDISMODULE_APIVER_1 1
@@ -44,8 +46,8 @@ typedef struct RedisModuleTypeMethods {
     uint64_t version;
     RedisModuleTypeLoadFunc rdb_load;
     RedisModuleTypeSaveFunc rdb_save;
-    void *aof_rewrite;
-    void *mem_usage;
+    RedisModuleTypeRewriteFunc aof_rewrite;
+    RedisModuleTypeMemUsageFunc mem_usage;
     void *digest;
     RedisModuleTypeFreeFunc free;
     void *aux_load;
@@ -55,7 +57,7 @@ typedef struct RedisModuleTypeMethods {
 
 #define REDISMODULE_TYPE_METHOD_VERSION 1
 
-/* Function pointers (resolved in RedisModule_Init). Signatures match redismodule.h. */
+/* Function pointers (resolved in RedisModule_Init). Signatures match Redis 8.0.2 redismodule.h. */
 static void *(*RedisModule_Alloc)(size_t bytes);
 static void *(*RedisModule_Realloc)(void *ptr, size_t bytes);
 static void (*RedisModule_Free)(void *ptr);
@@ -80,6 +82,16 @@ static int (*RedisModule_ReplySetArrayLength)(RedisModuleCtx *ctx, long len);
 static int (*RedisModule_ReplyWithStringBuffer)(RedisModuleCtx *ctx, const char *buf, size_t len);
 static void (*RedisModule_WrongArity)(RedisModuleCtx *ctx);
 
+/* RDB persistence, AOF rewrite, and replication */
+static void (*RedisModule_SaveUnsigned)(RedisModuleIO *io, uint64_t value);
+static uint64_t (*RedisModule_LoadUnsigned)(RedisModuleIO *io);
+static void (*RedisModule_SaveDouble)(RedisModuleIO *io, double value);
+static double (*RedisModule_LoadDouble)(RedisModuleIO *io);
+static void (*RedisModule_SaveStringBuffer)(RedisModuleIO *io, const char *str, size_t len);
+static char *(*RedisModule_LoadStringBuffer)(RedisModuleIO *io, size_t *lenptr);
+static void (*RedisModule_EmitAOF)(RedisModuleIO *io, const char *cmdname, const char *fmt, ...);
+static int (*RedisModule_ReplicateVerbatim)(RedisModuleCtx *ctx);
+
 extern int (*RedisModule_GetApi)(const char *funcname, void **targetPtrPtr);
 static void (*RedisModule_SetModuleAttribs)(RedisModuleCtx *ctx, const char *name, int ver, int apiver);
 static int (*RedisModule_IsModuleNameBusy)(const char *name);
@@ -102,6 +114,10 @@ static inline int RedisModule_Init(RedisModuleCtx *ctx, const char *name, int ve
     RM_GETAPI(ReplyWithSimpleString); RM_GETAPI(ReplyWithNull);
     RM_GETAPI(ReplyWithArray); RM_GETAPI(ReplySetArrayLength); RM_GETAPI(ReplyWithStringBuffer);
     RM_GETAPI(WrongArity);
+    RM_GETAPI(SaveUnsigned); RM_GETAPI(LoadUnsigned);
+    RM_GETAPI(SaveDouble); RM_GETAPI(LoadDouble);
+    RM_GETAPI(SaveStringBuffer); RM_GETAPI(LoadStringBuffer);
+    RM_GETAPI(EmitAOF); RM_GETAPI(ReplicateVerbatim);
     RM_GETAPI(SetModuleAttribs);
     RM_GETAPI(IsModuleNameBusy);
     /* Register the module with the server; without this ctx->module is NULL and

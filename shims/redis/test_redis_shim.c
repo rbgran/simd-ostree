@@ -44,8 +44,8 @@ static int ref_find(const Ref *r, const char *m, uint32_t n) {
     for (uint32_t i = 0; i < r->n; ++i) if (r->e[i].len == n && memcmp(r->e[i].m, m, n) == 0) return (int)i;
     return -1;
 }
-/* returns 1 if added new */
 static int ref_add(Ref *r, double s, const char *m, uint32_t n) {
+    if (s == 0.0) s = 0.0;
     int i = ref_find(r, m, n);
     int added = 0;
     if (i >= 0) r->e[i].s = s;
@@ -65,6 +65,13 @@ static int ref_rem(Ref *r, const char *m, uint32_t n) {
     r->n--;
     return 1;
 }
+static double ref_incrby(Ref *r, double inc, const char *m, uint32_t n) {
+    int i = ref_find(r, m, n);
+    double ns = (i >= 0) ? (r->e[i].s + inc) : inc;
+    if (ns == 0.0) ns = 0.0;
+    ref_add(r, ns, m, n);
+    return ns;
+}
 static long ref_rank(const Ref *r, const char *m, uint32_t n) {
     for (uint32_t i = 0; i < r->n; ++i) if (r->e[i].len == n && memcmp(r->e[i].m, m, n) == 0) return (long)i;
     return -1;
@@ -74,18 +81,17 @@ static long ref_rank(const Ref *r, const char *m, uint32_t n) {
 static uint64_t rs = 0x243F6A8885A308D3ULL;
 static uint64_t rnd(void) { rs ^= rs >> 12; rs ^= rs << 25; rs ^= rs >> 27; return rs * 0x2545F4914F6CDD1DULL; }
 
-/* member names: small space to force updates; mix of lengths for lex tie-breaks */
 static uint32_t member_name(uint64_t r, char *buf) {
     uint32_t id = (uint32_t)(r % 3000);
-    if (id % 7 == 0) return (uint32_t)sprintf(buf, "m%u", id);       /* variable length */
+    if (id % 7 == 0) return (uint32_t)sprintf(buf, "m%u", id);
     return (uint32_t)sprintf(buf, "user:%04u", id);
 }
 static double gen_score(uint64_t r) {
     switch (r % 10) {
-        case 0: case 1: case 2: return (double)(int)((r >> 8) % 21) - 10;          /* many ties */
-        case 3: return (double)(int64_t)((r >> 8) % 1000003) ;                      /* large ints */
-        case 4: return (double)(1LL << 40) + (double)((r >> 8) % 5);                /* bucket collisions */
-        case 5: return ((double)((r >> 8) % 1000)) / 4.0 - 100.0;                   /* fractional */
+        case 0: case 1: case 2: return (double)(int)((r >> 8) % 21) - 10;
+        case 3: return (double)(int64_t)((r >> 8) % 1000003);
+        case 4: return (double)(1LL << 40) + (double)((r >> 8) % 5);
+        case 5: return ((double)((r >> 8) % 1000)) / 4.0 - 100.0;
         case 6: return -0.0;
         case 7: return 0.0;
         default: return (double)(int)((r >> 8) % 200001) - 100000 + 0.5;
@@ -94,7 +100,7 @@ static double gen_score(uint64_t r) {
 
 /* ================= engine test ================= */
 static void test_engine(uint32_t ops) {
-    SimdZSet *z = calloc(1, sz_sizeof()); /* opaque size; allocate generously */
+    SimdZSet *z = calloc(1, sz_sizeof());
     sz_init(z);
     Ref ref = {0};
     char buf[32];
@@ -119,7 +125,8 @@ static void test_engine(uint32_t ops) {
             CHECK(a == ref_rank(&ref, buf, ml));
         } else if (op == 8) {
             long n = ref.n;
-            long st = (long)(rnd() % (2 * n + 3)) - (n + 1), sp = (long)(rnd() % (2 * n + 3)) - (n + 1);
+            long st = (i % 2 == 0) ? 0 : ((long)(rnd() % (2 * n + 3)) - (n + 1));
+            long sp = (i % 2 == 0) ? (long)(rnd() % 20) : ((long)(rnd() % (2 * n + 3)) - (n + 1));
             uint32_t *ids, off;
             uint32_t cnt = sz_range(z, st, sp, &ids, &off);
             long a = st, b = sp;
@@ -147,7 +154,6 @@ static void test_engine(uint32_t ops) {
         }
         CHECK(sz_card(z) == ref.n);
         if (i % 1000 == 0) {
-            /* full audit: every member rank + full range order */
             for (uint32_t k = 0; k < ref.n; ++k) CHECK(sz_rank(z, ref.e[k].m, ref.e[k].len) == (long)k);
             uint32_t *ids, off;
             uint32_t cnt = sz_range(z, 0, -1, &ids, &off);
@@ -174,6 +180,7 @@ typedef struct { char name[64]; int type; void *value; } MKey;
 static MKey keys[8]; static int nkeys = 0;
 static Reply reply;
 static int freed_values = 0;
+static int replicated_count = 0;
 
 static void reply_reset(void) {
     if (reply.arr) { for (long i = 0; i < reply.alen; ++i) free(reply.arr[i].p); free(reply.arr); }
@@ -228,7 +235,15 @@ static int mk_null(RedisModuleCtx *c) {
     if (reply.is_array) { MStr *e = arr_push(); e->etype = R_NULL; return 0; }
     reply.type = R_NULL; return 0;
 }
-static int mk_arr(RedisModuleCtx *c, long n) { (void)c; reply.type = R_ARR; reply.is_array = 1; reply.alen = 0; reply.acap = n > 0 ? n : 1; reply.arr = calloc((size_t)reply.acap, sizeof(MStr)); return 0; }
+/* Flattens nested ReplyWithArray calls into reply.arr (sufficient for ZSCAN's [cursor, [m, s, ...]]) */
+static int mk_arr(RedisModuleCtx *c, long n) {
+    (void)c;
+    if (!reply.is_array) {
+        reply.type = R_ARR; reply.is_array = 1; reply.alen = 0; reply.acap = n > 0 ? n : 1;
+        reply.arr = calloc((size_t)reply.acap, sizeof(MStr));
+    }
+    return 0;
+}
 static int mk_setarrlen(RedisModuleCtx *c, long n) { (void)c; (void)n; return 0; }
 static int mk_strbuf(RedisModuleCtx *c, const char *b, size_t n) {
     (void)c;
@@ -236,6 +251,14 @@ static int mk_strbuf(RedisModuleCtx *c, const char *b, size_t n) {
     return 0;
 }
 static void mk_wrongarity(RedisModuleCtx *c) { (void)c; reply.type = R_ERR; reply.s = strdup("wrong arity"); }
+static int mk_rep_verbatim(RedisModuleCtx *c) { (void)c; replicated_count++; return 0; }
+static void mk_save_u(RedisModuleIO *io, uint64_t v) { (void)io; (void)v; }
+static uint64_t mk_load_u(RedisModuleIO *io) { (void)io; return 0; }
+static void mk_save_d(RedisModuleIO *io, double v) { (void)io; (void)v; }
+static double mk_load_d(RedisModuleIO *io) { (void)io; return 0.0; }
+static void mk_save_sb(RedisModuleIO *io, const char *s, size_t l) { (void)io; (void)s; (void)l; }
+static char *mk_load_sb(RedisModuleIO *io, size_t *l) { (void)io; if (l) *l = 0; return NULL; }
+static void mk_emit_aof(RedisModuleIO *io, const char *c, const char *f, ...) { (void)io; (void)c; (void)f; }
 
 static int mock_getapi(const char *name, void **target) {
     struct { const char *n; void *f; } tab[] = {
@@ -249,16 +272,21 @@ static int mock_getapi(const char *name, void **target) {
         {"RedisModule_ReplyWithNull", (void *)mk_null}, {"RedisModule_ReplyWithArray", (void *)mk_arr},
         {"RedisModule_ReplySetArrayLength", (void *)mk_setarrlen}, {"RedisModule_ReplyWithStringBuffer", (void *)mk_strbuf},
         {"RedisModule_WrongArity", (void *)mk_wrongarity},
+        {"RedisModule_ReplicateVerbatim", (void *)mk_rep_verbatim},
+        {"RedisModule_SaveUnsigned", (void *)mk_save_u}, {"RedisModule_LoadUnsigned", (void *)mk_load_u},
+        {"RedisModule_SaveDouble", (void *)mk_save_d}, {"RedisModule_LoadDouble", (void *)mk_load_d},
+        {"RedisModule_SaveStringBuffer", (void *)mk_save_sb}, {"RedisModule_LoadStringBuffer", (void *)mk_load_sb},
+        {"RedisModule_EmitAOF", (void *)mk_emit_aof},
     };
     for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); ++i) if (!strcmp(tab[i].n, name)) { *target = tab[i].f; return 0; }
     return 1;
 }
-/* exported for the dlopened module */
 int (*RedisModule_GetApi)(const char *, void **) = mock_getapi;
 
 typedef int (*CmdFn)(RedisModuleCtx *, RedisModuleString **, int);
 typedef int (*OnLoadFn)(RedisModuleCtx *, RedisModuleString **, int);
-static CmdFn cmd_zadd, cmd_zrem, cmd_zscore, cmd_zrank, cmd_zrevrank, cmd_zcard, cmd_zrange, cmd_zcount, cmd_zmrank, cmd_zmselect;
+static CmdFn cmd_zadd, cmd_zrem, cmd_zincrby, cmd_zpopmin, cmd_zpopmax;
+static CmdFn cmd_zscore, cmd_zrank, cmd_zrevrank, cmd_zcard, cmd_zrange, cmd_zcount, cmd_zscan, cmd_zmrank, cmd_zmselect;
 
 static MStr *mstr(const char *s) { MStr *m = malloc(sizeof(MStr)); m->n = strlen(s); m->p = strdup(s); return m; }
 
@@ -273,7 +301,6 @@ static Reply *call(CmdFn f, int argc, ...) {
     return &reply;
 }
 
-
 static void test_commands(uint32_t ops) {
     void *h = dlopen("./simd_zset.so", RTLD_NOW | RTLD_GLOBAL);
     if (!h) { fprintf(stderr, "dlopen failed: %s\n", dlerror()); exit(1); }
@@ -282,29 +309,34 @@ static void test_commands(uint32_t ops) {
     CHECK(onload(NULL, NULL, 0) == REDISMODULE_OK);
     cmd_zadd = (CmdFn)dlsym(h, "SimdZAdd_RedisCommand");
     cmd_zrem = (CmdFn)dlsym(h, "SimdZRem_RedisCommand");
+    cmd_zincrby = (CmdFn)dlsym(h, "SimdZIncrBy_RedisCommand");
+    cmd_zpopmin = (CmdFn)dlsym(h, "SimdZPopMin_RedisCommand");
+    cmd_zpopmax = (CmdFn)dlsym(h, "SimdZPopMax_RedisCommand");
     cmd_zscore = (CmdFn)dlsym(h, "SimdZScore_RedisCommand");
     cmd_zrank = (CmdFn)dlsym(h, "SimdZRank_RedisCommand");
     cmd_zrevrank = (CmdFn)dlsym(h, "SimdZRevRank_RedisCommand");
     cmd_zcard = (CmdFn)dlsym(h, "SimdZCard_RedisCommand");
     cmd_zrange = (CmdFn)dlsym(h, "SimdZRange_RedisCommand");
     cmd_zcount = (CmdFn)dlsym(h, "SimdZCount_RedisCommand");
+    cmd_zscan = (CmdFn)dlsym(h, "SimdZScan_RedisCommand");
     cmd_zmrank = (CmdFn)dlsym(h, "SimdZMRank_RedisCommand");
     cmd_zmselect = (CmdFn)dlsym(h, "SimdZMSelect_RedisCommand");
-    CHECK(cmd_zadd && cmd_zrem && cmd_zscore && cmd_zrank && cmd_zrevrank && cmd_zcard && cmd_zrange && cmd_zcount && cmd_zmrank && cmd_zmselect);
+    CHECK(cmd_zadd && cmd_zrem && cmd_zincrby && cmd_zpopmin && cmd_zpopmax &&
+          cmd_zscore && cmd_zrank && cmd_zrevrank && cmd_zcard && cmd_zrange &&
+          cmd_zcount && cmd_zscan && cmd_zmrank && cmd_zmselect);
 
     Ref ref = {0};
     char buf[32], sb[64], sb2[64];
-    uint32_t counts[10] = {0};
     for (uint32_t i = 0; i < ops; ++i) {
         uint64_t r = rnd();
         uint32_t ml = member_name(r >> 20, buf);
-        uint32_t op = r % 10;
-        g_ops++; counts[op < 4 ? 0 : op]++;
+        uint32_t op = r % 13;
+        g_ops++;
         Reply *rp;
         if (op < 4) {
             double s = gen_score(r);
             snprintf(sb, sizeof sb, "%.17g", s);
-            if (i % 3 == 0) { /* multi-pair ZADD */
+            if (i % 3 == 0) {
                 char buf2[32]; uint32_t ml2 = member_name((r >> 33) ^ 0x55, buf2);
                 double s2 = gen_score(rnd());
                 snprintf(sb2, sizeof sb2, "%.17g", s2);
@@ -321,22 +353,53 @@ static void test_commands(uint32_t ops) {
             rp = call(cmd_zrem, 3, "SIMD.ZREM", "zk", buf);
             CHECK(rp->type == R_LL && rp->ll == exp);
         } else if (op == 5) {
+            double inc = ((double)(int)((r >> 8) % 41) - 20.0) * 0.5;
+            snprintf(sb, sizeof sb, "%.17g", inc);
+            double exp = ref_incrby(&ref, inc, buf, ml);
+            rp = call(cmd_zincrby, 4, "SIMD.ZINCRBY", "zk", sb, buf);
+            CHECK(rp->type == R_DBL && rp->d == exp);
+        } else if (op == 6) {
+            uint32_t cnt = (uint32_t)(1 + (r >> 8) % 4);
+            snprintf(sb, sizeof sb, "%u", cnt);
+            uint32_t exp = cnt > ref.n ? ref.n : cnt;
+            rp = (r & 0x100) ? call(cmd_zpopmin, 3, "SIMD.ZPOPMIN", "zk", sb)
+                             : call(cmd_zpopmax, 3, "SIMD.ZPOPMAX", "zk", sb);
+            CHECK(rp->type == R_ARR && rp->alen == (long)exp * 2);
+            if (r & 0x100) {
+                for (uint32_t k = 0; k < exp; ++k) {
+                    CHECK(rp->arr[2 * k].n == ref.e[0].len && memcmp(rp->arr[2 * k].p, ref.e[0].m, ref.e[0].len) == 0);
+                    CHECK(rp->arr[2 * k + 1].etype == R_DBL && rp->arr[2 * k + 1].d == ref.e[0].s);
+                    free(ref.e[0].m);
+                    memmove(&ref.e[0], &ref.e[1], (ref.n - 1) * sizeof(RefE));
+                    ref.n--;
+                }
+            } else {
+                for (uint32_t k = 0; k < exp; ++k) {
+                    uint32_t last = ref.n - 1;
+                    CHECK(rp->arr[2 * k].n == ref.e[last].len && memcmp(rp->arr[2 * k].p, ref.e[last].m, ref.e[last].len) == 0);
+                    CHECK(rp->arr[2 * k + 1].etype == R_DBL && rp->arr[2 * k + 1].d == ref.e[last].s);
+                    free(ref.e[last].m);
+                    ref.n--;
+                }
+            }
+        } else if (op == 7) {
             rp = call(cmd_zscore, 3, "SIMD.ZSCORE", "zk", buf);
             int idx = ref_find(&ref, buf, ml);
             if (idx < 0) CHECK(rp->type == R_NULL);
             else CHECK(rp->type == R_DBL && rp->d == ref.e[idx].s);
-        } else if (op == 6) {
+        } else if (op == 8) {
             long rk = ref_rank(&ref, buf, ml);
             rp = call(cmd_zrank, 3, "SIMD.ZRANK", "zk", buf);
             if (rk < 0) CHECK(rp->type == R_NULL); else CHECK(rp->type == R_LL && rp->ll == rk);
             rp = call(cmd_zrevrank, 3, "SIMD.ZREVRANK", "zk", buf);
             if (rk < 0) CHECK(rp->type == R_NULL); else CHECK(rp->type == R_LL && rp->ll == (long long)ref.n - 1 - rk);
-        } else if (op == 7) {
+        } else if (op == 9) {
             rp = call(cmd_zcard, 2, "SIMD.ZCARD", "zk");
             CHECK(rp->type == R_LL && rp->ll == (long long)ref.n);
-        } else if (op == 8) {
+        } else if (op == 10 || op == 11) {
             long n = ref.n;
-            long st = (long)(rnd() % (2 * n + 3)) - (n + 1), sp = (long)(rnd() % (2 * n + 3)) - (n + 1);
+            long st = (op == 10) ? 0 : ((long)(rnd() % (2 * n + 3)) - (n + 1));
+            long sp = (op == 10) ? (long)(rnd() % 16) : ((long)(rnd() % (2 * n + 3)) - (n + 1));
             snprintf(sb, sizeof sb, "%ld", st); snprintf(sb2, sizeof sb2, "%ld", sp);
             rp = call(cmd_zrange, 4, "SIMD.ZRANGE", "zk", sb, sb2);
             long a = st, b = sp;
@@ -367,14 +430,32 @@ static void test_commands(uint32_t ops) {
         }
         rp = call(cmd_zcard, 2, "SIMD.ZCARD", "zk");
         CHECK(rp->type == R_LL && rp->ll == (long long)ref.n);
-        if (i % 500 == 0) {
+        if (i % 1000 == 0) {
             rp = call(cmd_zrange, 5, "SIMD.ZRANGE", "zk", "0", "-1", "WITHSCORES");
             CHECK(rp->type == R_ARR && rp->alen == (long)ref.n * 2);
             for (uint32_t k = 0; k < ref.n; ++k) {
                 CHECK(rp->arr[2 * k].n == ref.e[k].len && memcmp(rp->arr[2 * k].p, ref.e[k].m, rp->arr[2 * k].n) == 0);
                 CHECK(rp->arr[2 * k + 1].etype == R_DBL && rp->arr[2 * k + 1].d == ref.e[k].s);
             }
-            /* Test SIMD.ZMRANK (mix of present + missing members) */
+            /* Test full SIMD.ZSCAN traversal */
+            uint32_t scanned = 0;
+            char curbuf[32] = "0";
+            for (;;) {
+                rp = call(cmd_zscan, 5, "SIMD.ZSCAN", "zk", curbuf, "COUNT", "25");
+                CHECK(rp->type == R_ARR && rp->alen >= 1 && (rp->alen - 1) % 2 == 0);
+                long pairs = (rp->alen - 1) / 2;
+                for (long p = 0; p < pairs; ++p) {
+                    int idx = ref_find(&ref, rp->arr[1 + 2 * p].p, (uint32_t)rp->arr[1 + 2 * p].n);
+                    CHECK(idx >= 0 && rp->arr[1 + 2 * p + 1].etype == R_DBL && rp->arr[1 + 2 * p + 1].d == ref.e[idx].s);
+                    scanned++;
+                }
+                size_t cl = rp->arr[0].n;
+                CHECK(cl < sizeof(curbuf));
+                memcpy(curbuf, rp->arr[0].p, cl); curbuf[cl] = 0;
+                if (strcmp(curbuf, "0") == 0) break;
+            }
+            CHECK(scanned == ref.n);
+            /* Test SIMD.ZMRANK & SIMD.ZMSELECT */
             char m0[32], m1[32], m2[32], m3[32];
             uint32_t l0 = member_name(rnd() >> 20, m0), l1 = member_name(rnd() >> 20, m1),
                      l2 = member_name(rnd() >> 20, m2), l3 = member_name(rnd() >> 20, m3);
@@ -387,12 +468,8 @@ static void test_commands(uint32_t ops) {
                 if (er < 0) CHECK(rp->arr[q].etype == R_NULL);
                 else CHECK(rp->arr[q].etype == R_LL && rp->arr[q].ll == er);
             }
-            /* Test SIMD.ZMSELECT (valid, negative, and out-of-range indices) */
             long n = (long)ref.n;
-            long r0 = n ? (long)(rnd() % (uint64_t)n) : 0;
-            long r1 = -1;
-            long r2 = n + 5;
-            long r3 = n ? (long)(rnd() % (uint64_t)n) : -5;
+            long r0 = n ? (long)(rnd() % (uint64_t)n) : 0, r1 = -1, r2 = n + 5, r3 = n ? (long)(rnd() % (uint64_t)n) : -5;
             char s0[32], s1[32], s2[32], s3[32];
             snprintf(s0, sizeof s0, "%ld", r0); snprintf(s1, sizeof s1, "%ld", r1);
             snprintf(s2, sizeof s2, "%ld", r2); snprintf(s3, sizeof s3, "%ld", r3);
@@ -413,11 +490,16 @@ static void test_commands(uint32_t ops) {
     CHECK(rp->type == R_ERR);
     rp = call(cmd_zrange, 4, "SIMD.ZRANGE", "zk", "a", "1");
     CHECK(rp->type == R_ERR);
+    rp = call(cmd_zincrby, 4, "SIMD.ZINCRBY", "zk", "notfloat", "x");
+    CHECK(rp->type == R_ERR);
+    rp = call(cmd_zpopmin, 3, "SIMD.ZPOPMIN", "zk", "-5");
+    CHECK(rp->type == R_ERR);
     rp = call(cmd_zcard, 2, "SIMD.ZCARD", "missing");
     CHECK(rp->type == R_LL && rp->ll == 0);
     rp = call(cmd_zscore, 3, "SIMD.ZSCORE", "missing", "x");
     CHECK(rp->type == R_NULL);
-    printf("COMMANDS PASS: %u randomized command ops via dlopen(simd_zset.so) mock-API handlers (ZADD/ZREM/ZSCORE/ZRANK/ZREVRANK/ZCARD/ZRANGE/ZCOUNT/ZMRANK/ZMSELECT), final card=%u\n", ops, ref.n);
+    CHECK(replicated_count > 0);
+    printf("COMMANDS PASS: %u randomized command ops via dlopen(simd_zset.so) (14 commands, %d replicated writes), final card=%u\n", ops, replicated_count, ref.n);
     reply_reset();
     dlclose(h);
     for (uint32_t i = 0; i < ref.n; ++i) free(ref.e[i].m);

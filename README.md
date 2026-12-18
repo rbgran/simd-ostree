@@ -90,7 +90,7 @@ Up to 64 OLC subtrees routed via 64-byte-aligned `split_keys[64]` (branchless 4x
 | Rust | `rust/src/shims.rs` (re-exported from `lib.rs`) | `std::collections::BTreeSet<u32>` / `BTreeSet<u64>` via `OrderedBTreeSet32` / `OrderedBTreeSet64` |
 | Python | `shims/python/` | `sortedcontainers.SortedSet` / `SortedList` via `SortedIntSet` (u64) / `SortedIntSet32` |
 | C++17 | `include/simd_ostree_cpp.hpp` | `std::set<T>` + `__gnu_pbds::tree` via `simd_ostree::ordered_set<uint32_t / uint64_t>` |
-| Redis / Valkey | `shims/redis/simd_zset_module.c` (+ `redismodule_min.h`) | numeric sorted set via `SIMD.ZADD/ZREM/ZSCORE/ZRANK/ZREVRANK/ZCARD/ZRANGE/ZCOUNT` |
+| Redis / Valkey | `shims/redis/simd_zset_module.c` (+ `redismodule_min.h`) | production sorted set (14 commands: `SIMD.ZADD/ZREM/ZINCRBY/ZPOPMIN/ZPOPMAX/ZSCORE/ZRANK/ZREVRANK/ZCARD/ZRANGE/ZCOUNT/ZSCAN/ZMRANK/ZMSELECT`) with full RDB/AOF/replication |
 
 ```rust
 use simd_ostree::OrderedBTreeSet64;
@@ -126,4 +126,4 @@ redis-server --loadmodule ./shims/redis/simd_zset.so     # then: SIMD.ZADD myz 1
 gcc -O2 -march=native -rdynamic -Ishims/redis -Iinclude shims/redis/test_redis_shim.c shims/redis/simd_zset_module.c -o shims/redis/test_redis_shim -ldl -lm && (cd shims/redis && ./test_redis_shim)
 ```
 
-Notes: the Rust and C++ shims support the full `u32`/`u64` range (the tree's `T::MAX` sentinel is kept in a side flag). The Python sets hold unsigned integers only. The Redis module accepts arbitrary members and double scores; equal scores are ordered by member bytes like Redis. Members are stored as strings and scores as doubles; persistence (RDB/AOF) callbacks are stubs. `make test-shims` builds and runs every shim test (or run the commands above; `make` itself is optional).
+Notes: the Rust and C++ shims support the full `u32`/`u64` range (the tree's `T::MAX` sentinel is kept in a side flag). The Python sets hold unsigned integers only. The Redis module accepts arbitrary members and double scores; equal scores are ordered by member bytes like Redis. Members are stored in a contiguous string arena with double scores; full RDB persistence (`SAVE`/`BGSAVE`), AOF rewrite (`BGREWRITEAOF`), `ReplicateVerbatim` replication, `MEMORY USAGE` accounting, and zero-leak `DEL`/`FLUSHALL` are implemented (zero stubs). `make test-shims` builds and runs every shim test (or run the commands above; `make` itself is optional).

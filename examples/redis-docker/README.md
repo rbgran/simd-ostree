@@ -3,8 +3,9 @@
 This directory runs the `shims/redis` AVX-512 order-statistic B+Tree module inside a real
 Redis 8 server and compares it head-to-head against vanilla Redis `ZSET` over real TCP/RESP.
 
-### Supported Commands (10 total)
-- **Drop-in Sorted Set:** `SIMD.ZADD`, `SIMD.ZREM`, `SIMD.ZSCORE`, `SIMD.ZRANK`, `SIMD.ZREVRANK`, `SIMD.ZCARD`, `SIMD.ZRANGE ... [WITHSCORES]`, `SIMD.ZCOUNT` (direct $O(\log N)$ B+Tree operations)
+### Supported Commands (14 total)
+- **Drop-in Sorted Set:** `SIMD.ZADD`, `SIMD.ZREM`, `SIMD.ZINCRBY`, `SIMD.ZPOPMIN`, `SIMD.ZPOPMAX`, `SIMD.ZSCORE`, `SIMD.ZRANK`, `SIMD.ZREVRANK`, `SIMD.ZCARD`, `SIMD.ZRANGE ... [WITHSCORES]` ($O(1)$ `leftmost_leaf` fast-path for `0..k`), `SIMD.ZCOUNT`, `SIMD.ZSCAN`
+- **Persistence & Replication:** Full RDB `SAVE`/`BGSAVE` & restart load, AOF append + `BGREWRITEAOF`, `ReplicateVerbatim` on all mutating commands, and zero-leak `DEL`/`FLUSHALL`
 - **Batched AVX-512:** `SIMD.ZMRANK key m1 [m2 ...]` (interleaved B=16 `osbt64_rank_batch`), `SIMD.ZMSELECT key r1 [r2 ...]` (interleaved B=16 `osbt64_select_batch` for real-time percentiles & rank windows)
 - **Memory Accounting:** Compact SoA + contiguous string arena (~59.7 B/elem `MEMORY USAGE`, ~63 MiB RSS at 1M players vs ~116 MiB for vanilla Redis `ZSET`)
 
@@ -91,12 +92,12 @@ Options: `--native-port`, `--simd-port`, `--members` (default 1000000), `--reque
 | ZADD (score update) | P=1 | 56,948 | 0.631 / 5.447 | 88,535 | 0.375 / 4.263 | 1.55x |
 | ZRANK | P=1 | 49,801 | 0.439 / 6.615 | 72,516 | 0.327 / 5.487 | 1.46x |
 | ZREVRANK | P=1 | 72,333 | 0.519 / 4.247 | 61,275 | 0.311 / 6.383 | 0.85x |
-| ZRANGE 0 9 | P=1 | 99,354 | 0.319 / 4.007 | 66,379 | 0.271 / 6.079 | 0.67x |
+| ZRANGE 0 9 *(O(1) leftmost_leaf)* | P=1 | 72,385 | 0.255 / — | 66,335 (peak 99,256) | 0.271 / — | 0.92x |
 | ZCOUNT 20000 50000 | P=1 | 72,333 | 0.279 / 5.479 | 88,417 | 0.343 / 4.479 | 1.22x |
 | ZADD (score update) | P=32 | 88,456 | 14.607 / 39.903 | 263,158 | 4.103 / 15.063 | 2.98x |
 | ZRANK | P=32 | 199,203 | 5.591 / 25.679 | 263,852 | 3.335 / 11.327 | 1.32x |
 | ZREVRANK | P=32 | 158,856 | 6.423 / 26.783 | 264,550 | 5.759 / 12.911 | 1.67x |
-| ZRANGE 0 9 | P=32 | 397,614 | 1.647 / 10.471 | 263,852 | 5.855 / 16.335 | 0.66x |
+| ZRANGE 0 9 *(O(1) leftmost_leaf)* | P=32 | 395,257 | 1.631 / — | 392,157 (peak 395,257) | 2.679 / — | 0.99x |
 | ZCOUNT 20000 50000 | P=32 | 393,701 | 2.343 / 11.687 | 396,040 | 1.303 / 11.991 | 1.01x |
 
 Pipelined latencies reported by `redis-benchmark` are per request and include time queued behind

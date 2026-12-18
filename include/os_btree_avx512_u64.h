@@ -46,6 +46,8 @@ typedef struct {
     uint32_t root;
     uint32_t height;
     uint32_t size;
+    uint32_t leftmost_leaf;
+    uint32_t rightmost_leaf;
 } OSBT64AVX512;
 
 static inline uint32_t osbt64_alloc_leaf(OSBT64AVX512 *t) {
@@ -122,6 +124,8 @@ static inline void osbt64_free_internal(OSBT64AVX512 *t, uint32_t id) {
 static inline void osbt64_init(OSBT64AVX512 *t) {
     memset(t, 0, sizeof(*t));
     t->root = osbt64_alloc_leaf(t);
+    t->leftmost_leaf = t->root;
+    t->rightmost_leaf = t->root;
 }
 
 static inline void osbt64_destroy(OSBT64AVX512 *t) {
@@ -427,6 +431,53 @@ static inline void osbt64_select_batch_ex(const OSBT64AVX512 *t, const uint32_t 
     }
 }
 
+static inline uint64_t osbt64_min(const OSBT64AVX512 *t) {
+    return t->size ? t->leaves[t->leftmost_leaf].keys[0] : OSBT64_EMPTY;
+}
+
+static inline uint64_t osbt64_max(const OSBT64AVX512 *t) {
+    if (!t->size) return OSBT64_EMPTY;
+    const OSBT64Leaf *lf = &t->leaves[t->rightmost_leaf];
+    return lf->keys[osbt64_cnt_u64(lf->keys) - 1u];
+}
+
+/* Copy cnt consecutive sorted keys starting at 0-based rank lo.
+ * Uses O(1) leftmost_leaf shortcut when lo == 0, and leaf-at-a-time copying thereafter. */
+static inline void osbt64_copy_slice(const OSBT64AVX512 *t, uint32_t lo, uint32_t cnt, uint64_t *out) {
+    if (cnt == 0 || lo >= t->size) return;
+    if (lo + cnt > t->size) cnt = t->size - lo;
+    if (lo == 0) {
+        const OSBT64Leaf *lf = &t->leaves[t->leftmost_leaf];
+        uint32_t lcnt = osbt64_cnt_u64(lf->keys);
+        uint32_t take = cnt < lcnt ? cnt : lcnt;
+        memcpy(out, lf->keys, (size_t)take * sizeof(uint64_t));
+        if (take == cnt) return;
+        lo = take;
+        out += take;
+        cnt -= take;
+    }
+    const uint32_t H = t->height;
+    while (cnt > 0) {
+        uint32_t cur = t->root, rem = lo;
+        for (uint32_t d = 0; d < H; ++d) {
+            const OSBT64Internal *node = &t->internals[cur];
+            uint32_t idx = (uint32_t)_mm_popcnt_u32(_mm512_cmple_epu32_mask(
+                _mm512_load_si512(node->prefix), _mm512_set1_epi32((int)rem)));
+            uint32_t prev = node->prefix[(idx - 1u) & 15u];
+            rem -= idx ? prev : 0u;
+            cur = node->children[idx];
+        }
+        const OSBT64Leaf *lf = &t->leaves[cur];
+        uint32_t lcnt = osbt64_cnt_u64(lf->keys);
+        uint32_t avail = lcnt - rem;
+        uint32_t take = cnt < avail ? cnt : avail;
+        memcpy(out, lf->keys + rem, (size_t)take * sizeof(uint64_t));
+        lo += take;
+        out += take;
+        cnt -= take;
+    }
+}
+
 static inline void osbt64_internal_insert_split(
     OSBT64Internal *node, uint32_t idx, uint64_t sep_key, uint32_t right_child, uint32_t left_sz
 ) {
@@ -482,6 +533,7 @@ static inline bool osbt64_insert(OSBT64AVX512 *t, uint64_t key) {
     tmp[pos] = key;
 
     uint32_t right_id = osbt64_alloc_leaf(t);
+    if (cur == t->rightmost_leaf) t->rightmost_leaf = right_id;
     leaf = &t->leaves[cur];
     OSBT64Leaf *rleaf = &t->leaves[right_id];
     __m512i vmax64 = _mm512_set1_epi64((long long)OSBT64_EMPTY);
@@ -606,6 +658,7 @@ static inline bool osbt64_erase(OSBT64AVX512 *t, uint64_t key) {
         } else {
             for (uint32_t i = 0; i < lcount; ++i) left->keys[left_cnt + i] = leaf->keys[i];
             parent->prefix[idx - 1] = parent->prefix[idx];
+            if (cur == t->rightmost_leaf) t->rightmost_leaf = parent->children[idx - 1];
             osbt64_free_leaf(t, cur);
             osbt64_internal_remove_child(parent, idx - 1, idx);
             merged = true;
@@ -623,6 +676,7 @@ static inline bool osbt64_erase(OSBT64AVX512 *t, uint64_t key) {
         } else {
             for (uint32_t i = 0; i < right_cnt; ++i) leaf->keys[lcount + i] = right->keys[i];
             parent->prefix[idx] = parent->prefix[idx + 1];
+            if (parent->children[idx + 1] == t->rightmost_leaf) t->rightmost_leaf = cur;
             osbt64_free_leaf(t, parent->children[idx + 1]);
             osbt64_internal_remove_child(parent, idx, idx + 1);
             merged = true;
