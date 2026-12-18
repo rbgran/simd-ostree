@@ -15,3 +15,9 @@ tests/fuzz_u64
 tests/stress_dynshard
 benchmarks/bench_prod
 benchmarks/bench_rust_u64
+tests/test_cpp_shim
+shims/python/_simd_ostree*.so
+shims/python/libsimd_ostree_py.so
+shims/python/__pycache__/
+shims/redis/simd_zset.so
+shims/redis/test_redis_shim

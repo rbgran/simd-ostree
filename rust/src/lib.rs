@@ -336,3 +336,6 @@ mod prod_tests {
         assert_eq!(set.rank(0x4000_0000u32), 0);
     }
 }
+
+mod shims;
+pub use shims::{OrderedBTreeSet, OrderedBTreeSet32, OrderedBTreeSet64, ShimKey};

@@ -80,3 +80,50 @@ Up to 64 OLC subtrees routed via 64-byte-aligned `split_keys[64]` (branchless 4x
 | **80% Read / 20% Write** | **`DynShard-OLC` (61 balanced shards)** | 2.04 M/s | 4.67 M/s | **6.18 M/s** | **1.73x** |
 | **50% Read / 50% Write** | Static `Sharded-OLC` (1 active shard) | 2.23 M/s | 2.97 M/s | 2.57 M/s | 1.00x |
 | **50% Read / 50% Write** | **`DynShard-OLC` (61 balanced shards)** | 2.12 M/s | 4.09 M/s | **5.13 M/s** | **2.00x** |
+
+---
+
+## Drop-In Shims
+
+| Ecosystem | File | Replaces |
+|---|---|---|
+| Rust | `rust/src/shims.rs` (re-exported from `lib.rs`) | `std::collections::BTreeSet<u32>` / `BTreeSet<u64>` via `OrderedBTreeSet32` / `OrderedBTreeSet64` |
+| Python | `shims/python/` | `sortedcontainers.SortedSet` / `SortedList` via `SortedIntSet` (u64) / `SortedIntSet32` |
+| C++17 | `include/simd_ostree_cpp.hpp` | `std::set<T>` + `__gnu_pbds::tree` via `simd_ostree::ordered_set<uint32_t / uint64_t>` |
+| Redis / Valkey | `shims/redis/simd_zset_module.c` (+ `redismodule_min.h`) | numeric sorted set via `SIMD.ZADD/ZREM/ZSCORE/ZRANK/ZREVRANK/ZCARD/ZRANGE/ZCOUNT` |
+
+```rust
+use simd_ostree::OrderedBTreeSet64;
+let mut s: OrderedBTreeSet64 = (0..1000).collect();
+s.insert(u64::MAX);                 // T::MAX is supported (stored out of line)
+assert_eq!(s.rank(&500), 500);      // count of elements < 500
+assert_eq!(s.select(0), Some(0));
+let mid = s.range_vec(100..=110);
+```
+
+```bash
+# Python (native CPython extension if Python.h is available; otherwise ctypes fallback, no pip deps)
+cd shims/python
+gcc -shared -fPIC -O3 -march=native $(python3-config --includes) -I../../include simd_ostree_module.c -o _simd_ostree$(python3-config --extension-suffix)
+python3 -c "from simd_ostree import SortedIntSet; s = SortedIntSet([5, 1, 3]); print(s[-1], s.bisect_left(3), list(s.irange(1, 4)))"
+python3 test_python_shim.py
+```
+
+```cpp
+#include "simd_ostree_cpp.hpp"
+simd_ostree::ordered_set<uint64_t> s;
+s.insert(42);
+size_t rank = s.order_of_key(42);          // pbds order_of_key
+std::optional<uint64_t> kth = s.find_by_order(0);  // pbds find_by_order
+```
+
+```bash
+g++ -std=c++17 -O3 -march=native -Iinclude tests/test_cpp_shim.cpp -o tests/test_cpp_shim && ./tests/test_cpp_shim
+
+# Redis / Valkey module
+gcc -shared -fPIC -O3 -march=native -DSIMD_ZSET_BUILD_MODULE -Ishims/redis -Iinclude shims/redis/simd_zset_module.c -o shims/redis/simd_zset.so -lm
+redis-server --loadmodule ./shims/redis/simd_zset.so     # then: SIMD.ZADD myz 1.5 a 2.0 b ; SIMD.ZRANGE myz 0 -1
+gcc -O2 -march=native -rdynamic -Ishims/redis -Iinclude shims/redis/test_redis_shim.c shims/redis/simd_zset_module.c -o shims/redis/test_redis_shim -ldl -lm && (cd shims/redis && ./test_redis_shim)
+```
+
+Notes: the Rust and C++ shims support the full `u32`/`u64` range (the tree's `T::MAX` sentinel is kept in a side flag). The Python sets hold unsigned integers only. The Redis module accepts arbitrary members and double scores; equal scores are ordered by member bytes like Redis. Members are stored as strings and scores as doubles; persistence (RDB/AOF) callbacks are stubs. `make test-shims` builds and runs every shim test (or run the commands above; `make` itself is optional).
